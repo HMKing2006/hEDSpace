@@ -24,19 +24,16 @@ Hypermobile Ehlers-Danlos syndrome is the most common subtype of Ehlers-Danlos s
 
 ```text
 hEDSpace/
-├── PLAN.md                          # Full experimental design, grid-search specs, and cloud runbook
-├── DECISION_LOG.md                  # Chronological, STROBE/TRIPOD+AI-aligned study decision log
-├── requirements.txt                 # Core Python dependencies for Workbench environments
-├── scripts/
-│   ├── check_environment.py         # Metadata-only BigQuery CDR connectivity check
-│   └── hail_demo.py                 # Minimal Hail/VDS smoke-test reference script
-└── notebooks/
-    └── 01_heds_variant_eda.ipynb    # OMOP concept discovery and Hail pilot EDA notebook
+├── README.md          # Project overview and governance summary
+├── PLAN.md            # Experimental design, grid-search specs, and cloud runbook
+├── DECISION_LOG.md    # Living Methods draft and study decision trail
+├── requirements.txt   # Core Python dependencies for Workbench environments
+└── scripts/           # Pipeline scripts (Phase 1–3 cohort, extraction, and modeling)
 ```
 
 ## Data Governance & Compliance
 
-This repository contains **code and study documentation only**. All participant-level data, cohort manifests (`data/`), genomic matrices, credentials, and unreviewed analysis outputs (`outputs/`) remain strictly inside the perimeter-restricted Verily Workbench workspace. All repository documentation adheres to the *All of Us* Data and Statistics Dissemination Policy (no participant IDs, individual-level records, cell counts `< 20`, or back-calculable subgroup residuals).
+This repository contains **code, study documentation, and AoU-compliant manuscript summaries only**. All participant-level data, cohort manifests (`data/`), genomic matrices, credentials, raw `outputs/`, and **serialized model weights** remain strictly inside the perimeter-restricted Verily Workbench workspace / GCS bucket. Only aggregate outer-fold tables and binned/CI figures exported into `results/` via `scripts/export_paper_results.py` are committed for the paper, and all repository files adhere to the *All of Us* Data and Statistics Dissemination Policy (no participant IDs, individual-level records, cell counts `< 20`, or back-calculable subgroup residuals).
 
 ## Documentation & Next Steps
 

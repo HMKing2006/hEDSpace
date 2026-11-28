@@ -11,14 +11,13 @@ This plan outlines the end-to-end genomic classification pipeline for hypermobil
   - Controlled Tier CDR: `wb-silky-artichoke-2408.C2025Q4R6` (CDRv9)
   - Variant annotations: `variant_annotation_table_CDRv9`
   - Genomics auxiliary & callset folders: `v9-genomics-folder`, `vwb-aou-datasets-controlled-v9`
-  - Existing starting points: [scripts/check_environment.py](scripts/check_environment.py), [scripts/hail_demo.py](scripts/hail_demo.py), and [notebooks/01_heds_variant_eda.ipynb](notebooks/01_heds_variant_eda.ipynb).
-- **Data Governance:** All participant-level manifests, extracted matrices (`data/`), and model/notebook outputs (`outputs/`) stay strictly inside Verily Workbench. Git ignore rules (`.gitignore`) are not an export control; never commit credentials, participant IDs, genotypes, or unreviewed small-cell outputs to Git, and never create or download service-account keys.
+- **Data Governance:** All participant-level manifests, extracted matrices (`data/`), raw run outputs (`outputs/`), and serialized model weights stay strictly inside Verily Workbench / workspace GCS. Git ignore rules (`.gitignore`) are not an export control; never commit credentials, participant IDs, genotypes, model weights, or unreviewed small-cell outputs to Git, and never create or download service-account keys.
 
 ### Cloud Environment & Execution Runbook *(Fact-Checked 2026-11-28)*
 - **Git-First Workflow:** Edit and review code locally, push to GitHub, then pull and execute inside Verily Workbench (`git pull --ff-only`). This is a Git workflow, not a live remote connection.
 - **Current Cloud App & Compute/Cost Caveats:**
   - Existing app: `AoU_Jupyter_ComputeEngine_20261111` (`AoU Jupyter`, instance `heds-analysis`, Standard VM `n1-highmem-4`: 4 CPUs, 26 GB RAM, 500 GB disk, `us-east4-b`, **1-hour idle autostop**).
-  - **Cost warning:** Compute is `~$0.30/hr` while running, and **persistent disk charges continue while stopped** (`$26.40/month`, `~$0.04/hr`). If leaving the workspace idle long-term, push code to GitHub, save outputs to the workspace bucket, and **delete** the cloud app rather than leaving it stopped.
+  - **Cost warning:** Compute is `~$0.30/hr` while running, and **persistent disk charges continue while stopped** (`$26.40/month`, `~$0.04/hr`). If leaving the workspace idle long-term, push code to GitHub, persist artifacts to the workspace GCS bucket (`gs://heds-patient-data-wb-spotless-pecan-6923/artifacts/`), and **delete** the cloud app rather than leaving it stopped.
   - **Hail/Spark caveat:** No Hail/Spark Dataproc app is currently provisioned in the Workbench `Apps` tab (only the Standard VM `AoU Jupyter` app exists). Phase 2 genomic extraction (`scripts/extract_*.py`) requires provisioning a separate Spark/Hail app.
 - **Workbench CLI & First-Run Setup (inside the cloud app terminal):**
   - Locate the cloned `hEDSpace` directory (do not assume a fixed path before checking; if absent, run `wb workspace set --id=heds-investigation` and `wb git clone --all`).
@@ -35,9 +34,9 @@ This plan outlines the end-to-end genomic classification pipeline for hypermobil
     ```
   - Use the **Python (hEDSpace)** kernel in notebooks, or run `source .venv/bin/activate` from inside the `hEDSpace` directory in new terminal sessions.
 - **Metadata-Only Access Verification:**
-  - Uses the cloud app's existing credentials without querying participant rows or downloading data:
+  - Built directly into Phase 1 (`--check-env`) using the cloud app's existing credentials without querying participant rows or downloading data:
     ```bash
-    .venv/bin/python scripts/check_environment.py \
+    .venv/bin/python scripts/build_cohort_manifest.py --check-env \
       --project wb-spotless-pecan-6923 \
       --dataset wb-silky-artichoke-2408.C2025Q4R6
     ```
@@ -97,7 +96,7 @@ With $n \approx 700$ positive cases against millions of genomic sites ($p \gg n$
 ## 4. Implementation Roadmap
 
 ### Phase 1: Phenotype Audit & Prevalence-Matched Cohort Manifest
-- **Target script:** `scripts/build_cohort_manifest.py` (extending vocabulary discovery from [notebooks/01_heds_variant_eda.ipynb](notebooks/01_heds_variant_eda.ipynb)).
+- **Target script:** `scripts/build_cohort_manifest.py` (includes `--check-env` for metadata-only BigQuery verification alongside full phenotype audit & manifest export).
 - **Tasks (BigQuery against `wb-silky-artichoke-2408.C2025Q4R6`):**
   1. **Audit & Filter Phenotypes (Updated Criteria):**
      - **Exclude hereditary connective tissue disorders with known genetic causes** from **both** the case cohort and the control pool:
@@ -122,7 +121,6 @@ With $n \approx 700$ positive cases against millions of genomic sites ($p \gg n$
   1. `scripts/extract_acaf_dosages.py` (**Stage 1:** QC'd, LD-pruned ACAF variant dosage matrix / fold-internal screening prep).
   2. `scripts/extract_gene_features.py` (**Stage 2:** per-gene aggregated coding/genic dosage & functional-consequence count matrix from Exome MT + `variant_annotation_table_CDRv9`).
   3. `scripts/extract_rare_burdens.py` (**Stage 3:** rare-variant gene burden matrix across multiple AF cutoffs, functional masks, missense thresholds, and weightings).
-  - Builds on [scripts/hail_demo.py](scripts/hail_demo.py) and [notebooks/01_heds_variant_eda.ipynb](notebooks/01_heds_variant_eda.ipynb).
 - **Compute Rule:** Never densify the full WGS VDS across ~300k samples. Use the CDRv9 **ACAF MatrixTable** (Stage 1) and **Exome MatrixTable** (Stages 2–3) inside a Hail/Spark cloud app, preserving all annotations/pre-aggregations needed so Phase 3 can sweep representation parameters without re-running Hail from scratch.
 - **Tasks:**
   1. Run a single-region smoke test (`INTERVAL = "chr22:20000000-20100000"` or full `chr22`) to validate sample-ID mapping, table schemas, and Spark sizing.
@@ -132,9 +130,18 @@ With $n \approx 700$ positive cases against millions of genomic sites ($p \gg n$
   5. **Stage 3 (`scripts/extract_rare_burdens.py`):** Pre-aggregate Exome + `variant_annotation_table_CDRv9` **sparse CSR** burden matrices (`data/exome_rare_burdens_*.npz` + `data/rare_burdens_meta.parquet`) across AF cutoffs (`max_af` $\in \{0.01, 0.001, 0.0001\}$), functional masks (`plof_only`, `plof_plus_damaging_missense`, `separate_plof_and_missense_cols`), missense pathogenicity thresholds (`REVEL>=0.5`, `REVEL>=0.7`, `AlphaMissense_pathogenic` / `CADD>=20`), and weightings (`unweighted_count`, `inverse_af_weighted`, `pathogenicity_weighted`).
   6. *(Optional post-Stage 3)* Compute pathway-level burden aggregations from the Stage 2/3 gene matrices.
 
-### Phase 3: Leak-Free Validation & Nested Grid-Search Modeling Pipeline
+### Phase 3: Leak-Free Validation, Resumable Caching & Nested Grid Search
 - **Target modules & scripts:** `src/hedspace/splits.py`, `src/hedspace/grids.py` (or `configs/grids.yaml`), `src/hedspace/models.py`, `scripts/train_evaluate.py`; update [requirements.txt](requirements.txt) with `scipy`, `xgboost`, `lightgbm`, and `torch`.
-  - Expose `--stage`, `--model`, and `--smoke-test` CLI flags on `scripts/train_evaluate.py` so each `(stage, model)` grid search runs modularly and logs every evaluated combination to `outputs/grid_search_results.parquet`.
+  - Expose `--stage`, `--model`, `--skip-existing`, and `--smoke-test` CLI flags on `scripts/train_evaluate.py` so each `(stage, model)` grid search runs modularly, skips completed configurations automatically, and resumes cleanly if interrupted.
+- **Artifact Persistence & Resumable Caching (No Retraining):**
+  - **Durable GCS storage:** Persist all run artifacts to the workspace bucket `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts/` (with local `outputs/` as the VM cache) so trained models and predictions survive 1-hour autostop or deleting the `$26.40/mo` VM disk.
+  - **Frozen splits:** Generate and freeze outer 5-fold and inner-fold indices once in `artifacts/manifests/cv_splits_v1.parquet` so all stages and models compare identically.
+  - **Config-hashed run folders (`artifacts/runs/<run_id>/`):** Deterministic hash of `(stage, feature_mode, representation_params, model_family, model_hparams, outer_fold)` storing:
+    - `config.json` and `metrics.json`
+    - `oof_predictions.parquet` *(Workbench/GCS only)* — enables instant recomputation of thresholds, calibration, Bayes prior recalibration (e.g., 1:3,000), and plots without retraining
+    - `model.joblib` / `model.pt` *(Workbench/GCS only)* — serialized trained model + fitted preprocessing pipeline
+    - `feature_importance.parquet` — coefficients, SHAP summaries, or permutation importances
+  - **Master registry:** Append/update run summaries in `artifacts/grid_search_registry.parquet` (`outputs/grid_search_results.parquet` locally in VM).
 - **Nested CV Grid-Search Protocol & Leakage Prevention:**
   - **Outer CV:** 5-fold stratified outer CV (stratified jointly on case/control label and genetic ancestry group) evaluated on untouched natural-prevalence test folds.
   - **Inner CV:** 3-fold (or 5-fold) stratified CV strictly inside each outer training fold, selecting the winning `(representation_params, model_hparams)` pair by **inner-CV PR-AUC (Average Precision)** while logging full inner-CV metrics for every tested combination so parameter sensitivity can be compared directly.
@@ -154,8 +161,8 @@ With $n \approx 700$ positive cases against millions of genomic sites ($p \gg n$
   4. **Neural Network (PyTorch MLP):** `hidden_dims` $\in [(64,), (128, 64), (256, 128, 64)]$; `dropout` $\in [0.2, 0.4, 0.6]$; `weight_decay` $\in [10^{-4}, 10^{-3}, 10^{-2}]$; `learning_rate` $\in [10^{-4}, 3\times 10^{-4}, 10^{-3}]$ (AdamW + `LayerNorm` + early stopping on inner validation PR-AUC); `pos_weight` $\in [1.0, \sqrt{\text{neg}/\text{pos}}, \text{neg}/\text{pos}]$; `batch_size` $\in [512, 2048]$ with positive-aware/large-batch sampling so every mini-batch contains positives under ~0.2% prevalence (plus optional pathway-structured first hidden layer post-Stage 3).
 - **Compute Budget & Practicality:** Execute grids using a **two-stage coarse-to-fine sweep** (or bounded Cartesian sub-grids paired with cached fold-internal variant/gene rankings and pre-aggregated sparse CSR matrices) so every `(stage, model)` grid stays well within AoU Workbench compute and memory limits.
 
-### Phase 4: Evaluation, Calibration, Interpretability & Sanity Checks
-- **Target notebook:** `notebooks/02_model_comparison_and_interpretation.ipynb`.
+### Phase 4: Evaluation, Calibration, Sanity Checks & Paper Results Export
+- **Target script & notebook:** `scripts/export_paper_results.py`, `notebooks/02_model_comparison_and_interpretation.ipynb`.
 - **Primary Metrics (mean and 95% CIs across outer real-prevalence test folds):**
   - **PR-AUC (Average Precision)** — primary ranking metric under ~0.2% prevalence (random baseline $\approx 0.002$).
   - **ROC-AUC**
@@ -163,11 +170,17 @@ With $n \approx 700$ positive cases against millions of genomic sites ($p \gg n$
   - **Precision, Recall, F1, and Precision@Top-$k$** (e.g., top 0.5%, 1%, 5% predicted risk) with decision thresholds selected strictly on inner validation folds.
   - **Calibration:** Brier score, Expected Calibration Error (ECE), and reliability curves at natural prevalence.
 - **Grid-Search & Representation Sensitivity Analysis:**
-  - Read `outputs/grid_search_results.parquet` to plot inner/outer PR-AUC sensitivity across representation choices (`n_variants` and `ld_r2` in Stage 1; `consequence_scope`, `aggregation`, and `top_k_genes` in Stage 2; `max_af`, `functional_mask`, `missense_threshold`, and `weighting` in Stage 3) alongside model hyperparameter families across all four classifiers.
+  - Read `outputs/grid_search_results.parquet` (or GCS `grid_search_registry.parquet`) to plot inner/outer PR-AUC sensitivity across representation choices (`n_variants` and `ld_r2` in Stage 1; `consequence_scope`, `aggregation`, and `top_k_genes` in Stage 2; `max_af`, `functional_mask`, `missense_threshold`, and `weighting` in Stage 3) alongside model hyperparameter families across all four classifiers.
 - **Mandatory Sanity Checks:**
   1. **Label-permutation test:** Permute training labels and confirm test ROC-AUC collapses to ~0.50 and PR-AUC to ~prevalence (verifies zero pipeline leakage).
   2. **Ancestry-stratified & matched-cohort evaluation:** Report metrics within the largest ancestry group (e.g., EUR-only) and on `manifest_matched.parquet` to verify performance is not driven by population stratification or sex imbalance.
   3. **Known-biology & monogenic-leakage audit:** Inspect top Logistic Regression weights, XGBoost SHAP values, and permutation importances to verify biological plausibility and confirm classic monogenic connective-tissue genes (`COL5A1`, `COL5A2`, `COL3A1`, `TNXB`, `FBN1`, etc.) are not driving predictions due to miscoded cases.
+- **Safe Paper-Results Export (`outputs/` vs. `results/` Boundary):**
+  - **Strict separation:** `outputs/` (gitignored, stays in Workbench/GCS) holds raw OOF participant predictions, feature matrices, and **serialized model weights** (`model.joblib` / `model.pt` — kept off GitHub due to participant memorization/AoU rules). `results/` (Git-tracked) holds **only** aggregate, publication-ready deliverables generated by `scripts/export_paper_results.py`:
+    - `results/tables/*.csv`: outer-fold mean ± 95% CI metric comparisons (`~112` cases/test fold), permutation & matched-cohort summaries, AoU-compliant attrition tables (`>= 20`), and ranked gene importances (without carrier counts `< 20`).
+    - `results/figures/*.png` / `.svg`: mean ± CI PR/ROC curves, grid-search sensitivity plots, and **binned** calibration curves (`>= 20` samples per bin; no individual participant scatter points).
+    - `results/MANIFEST.md`: run IDs, timestamp, and summary of exported files.
+  - **Automated AoU compliance gate:** `scripts/export_paper_results.py` automatically scans every generated table/figure payload and aborts the export if any participant ID column, serialized model file, `< 20` cell count, or back-calculable residual is detected.
 
 ---
 

@@ -48,7 +48,7 @@ A manuscript-ordered **living Methods draft and scientific decision trail** for 
 <summary>Decision Trail &amp; Lab Notes — Natural prevalence vs. 1:5 / 1:3,000 and UI vs. BigQuery (2026-11-28)</summary>
 
 - **2026-11-28 — Rejected 1:5 random controls:** Initial idea of 700 cases vs. 3,500 random controls (`1:5`) would artificially inflate precision/F1 relative to real-world disease prevalence and let classifiers exploit unadjusted ancestry/sex differences in AoU.
-- **2026-11-28 — Prevalence math (why ~0.2% natural prevalence instead of 1:3,000):** Classical 1:3,000 prevalence with ~559–700 cases would require ~1.7M–2.1M controls (exceeding total AoU enrollment). Using all eligible unrelated CDRv9 srWGS controls (~1:400–1:550) matches natural AoU prevalence and ~1:500 modern hEDS/HSD estimates without artificial downsampling (and improves on the fixed `CONTROLS_PER_CASE = 500` cap in [01_heds_variant_eda.ipynb](notebooks/01_heds_variant_eda.ipynb)).
+- **2026-11-28 — Prevalence math (why ~0.2% natural prevalence instead of 1:3,000):** Classical 1:3,000 prevalence with ~559–700 cases would require ~1.7M–2.1M controls (exceeding total AoU enrollment). Using all eligible unrelated CDRv9 srWGS controls (~1:400–1:550) matches natural AoU prevalence and ~1:500 modern hEDS/HSD estimates without artificial downsampling (replacing an earlier fixed 500:1 pilot sampling cap).
 - **2026-11-28 — Rejected building controls in Data Explorer UI:** Data Explorer cannot perform AoU kinship pruning, release QC-flag filtering, `PC1`–`PC16` joins, EHR utilization metrics, or PC/sex/age matching, and exporting ~300k–500k participants via UI snapshots is unnecessary when SQL generates reproducible manifests inside Workbench.
 - **Open Phase 1 decision:** Once BigQuery counts are audited, finalize whether non-monogenic HSD-flagged participants are (a) excluded from the clean control pool only (keeping primary cases strict-hEDS), and (b) also tested as a combined `hEDS + HSD` positive cohort in a sensitivity run.
 
@@ -137,13 +137,22 @@ All feature selection, scaling, imputation, screening, class weighting (`class_w
 
 ## 7. Data Governance & Reproducibility
 
-**Current Method:** Source code and study documentation are developed locally and version-controlled on GitHub (`https://github.com/HMKing2006/hEDSpace`), then pulled and executed inside the perimeter-restricted Verily Workbench `heds-investigation` workspace. Participant-level manifests (`data/`), genomic matrices, credentials, and unreviewed analysis outputs (`outputs/`) never leave Workbench, and no service-account keys are created or downloaded. All repository documentation strictly enforces the *All of Us* Data and Statistics Dissemination Policy (`< 20` cell and back-calculation suppression).
+**Current Method:** Source code and study documentation are developed locally and version-controlled on GitHub (`https://github.com/HMKing2006/hEDSpace`), then pulled and executed inside the perimeter-restricted Verily Workbench `heds-investigation` workspace. To avoid retraining across VM restarts or deletions, outer/inner splits are frozen once (`cv_splits_v1.parquet`) and every `(stage, feature_mode, representation_params, model_family, model_hparams, outer_fold)` run is saved deterministically under `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts/runs/<run_id>/` (with local `outputs/` as VM cache) and skipped automatically on re-runs (`--skip-existing`). Participant-level manifests (`data/`), raw out-of-fold predictions (`oof_predictions.parquet`), unreviewed `outputs/`, credentials, and **serialized model weights** (`model.joblib` / `model.pt`) remain strictly inside Workbench / GCS, and no service-account keys are created or downloaded. Only aggregate, manuscript-ready tables (`results/tables/*.csv`) and binned/CI figures (`results/figures/*.png`/`.svg`) exported via `scripts/export_paper_results.py`—which enforces automated checks for *All of Us* `< 20` cell and back-calculation suppression—are committed to `results/` in Git.
+
+<details>
+<summary>Decision Trail &amp; Lab Notes — Artifact caching &amp; safe paper-results export (2026-11-28)</summary>
+
+- **2026-11-28 — GCS bucket persistence &amp; resumable run hashing:** Because stopped Workbench VMs incur `$26.40/month` continuous disk charges and autostop after 1 hour, storing `config.json`, `metrics.json`, `oof_predictions.parquet`, `model.joblib`/`model.pt`, and `feature_importance.parquet` in `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts/runs/<run_id>/` (indexed by `grid_search_registry.parquet`) lets us delete idle VMs safely and recompute thresholds, calibration, or Bayes prior projections without retraining.
+- **2026-11-28 — Keeping serialized model weights off GitHub:** Saved models (`model.joblib` / `model.pt`) can encode training-sample memorization or participant-level attributes, so they remain strictly inside Workbench/GCS (`outputs/`) alongside participant OOF predictions.
+- **2026-11-28 — `outputs/` vs. `results/` export gate:** `scripts/export_paper_results.py` bridges Workbench `outputs/` to Git-tracked `results/` by emitting only aggregate outer-fold summaries (`~112` cases per test fold), binned calibration curves (`>= 20` per bin), and gene rankings without `< 20` carrier counts, aborting automatically if any participant ID or `< 20` / back-calculable cell is present.
+
+</details>
 
 ---
 
 ## Chronological Changelog
 
-- **2026-11-28:** Initialized `hEDS Investigation` study design (`PLAN.md`), updated `hEDS Positive` in Verily Data Explorer (`700` -> `658` post-monogenic exclusions -> `559` with Short-Read WGS), established natural-prevalence control strategy, Stage 0–3 progression, and nested CV grid-search protocol, fact-checked Workbench environment details, and established Scheme 3 living Methods log (`DECISION_LOG.md`).
+- **2026-11-28:** Initialized `hEDS Investigation` study design (`PLAN.md`), updated `hEDS Positive` in Verily Data Explorer (`700` -> `658` post-monogenic exclusions -> `559` with Short-Read WGS), established natural-prevalence control strategy, Stage 0–3 progression, and nested CV grid-search protocol, fact-checked Workbench environment details, established Scheme 3 living Methods log (`DECISION_LOG.md`), removed legacy starter scripts (`3a099e2`), and added GCS artifact caching + the AoU-compliant `results/` paper-export gate.
 
 ---
 
