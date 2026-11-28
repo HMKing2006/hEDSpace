@@ -1,0 +1,51 @@
+"""Project constants, Workbench defaults, and OMOP/SNOMED phenotype definitions."""
+
+from __future__ import annotations
+
+DEFAULT_GCP_PROJECT = "wb-spotless-pecan-6923"
+DEFAULT_CDR_DATASET = "wb-silky-artichoke-2408.C2025Q4R6"
+DEFAULT_WORKSPACE_BUCKET = "gs://heds-patient-data-wb-spotless-pecan-6923"
+DEFAULT_GCS_ARTIFACTS_PREFIX = f"{DEFAULT_WORKSPACE_BUCKET}/artifacts"
+
+# All of Us minimum cell-size threshold for public / Git-tracked dissemination
+AOU_MIN_CELL_SIZE = 20
+
+# Strict hEDS standard OMOP inclusion (SNOMED CT 30652003)
+HEDS_STANDARD_CONCEPT_IDS: tuple[int, ...] = (4148925,)
+
+# Generic/unspecified EDS parent concept (SNOMED CT 398114001) — intentionally
+# omitted from primary inclusion AND omitted from exclusions because 4148925 is a descendant.
+GENERIC_EDS_CONCEPT_IDS: tuple[int, ...] = (79145,)
+
+# 14 standard SNOMED monogenic connective-tissue concepts excluded from both cases and controls
+MONOGENIC_CTD_EXCLUSION_CONCEPTS: dict[int, str] = {
+    37395762: "Ehlers-Danlos syndrome classic type",
+    4062070: "Vascular Ehlers-Danlos syndrome",
+    37116658: "Ehlers-Danlos and osteogenesis imperfecta syndrome",
+    4205583: "Arthrochalasia Ehlers-Danlos syndrome",
+    36674514: "Classical-like Ehlers-Danlos syndrome type 1",
+    36714021: "Brittle cornea syndrome",
+    37164984: "Dermatosparaxis Ehlers-Danlos syndrome",
+    258540: "Marfan's syndrome",
+    40486979: "Loeys-Dietz syndrome",
+    78257: "Osteogenesis imperfecta",
+    4302891: "Stickler syndrome",
+    605240: "Stickler syndrome type 1",
+    4090976: "Pseudoxanthoma elasticum",
+    4242416: "Cutis laxa",
+}
+
+# Cutis laxa (4242416) rolls up acquired senile/eyelid forms in OMOP; audited/filtered in Phase 1 SQL
+CUTIS_LAXA_PARENT_CONCEPT_ID = 4242416
+
+# ICD-10-CM source code prefixes audited for non-hEDS monogenic EDS (e.g. Kyphoscoliotic Q79.63)
+MONOGENIC_EDS_ICD10_PREFIXES: tuple[str, ...] = ("Q79.61", "Q79.63")
+
+# Non-monogenic hypermobility / HSD concepts explicitly allowed in the audit (not excluded)
+HSD_STANDARD_CONCEPT_IDS: tuple[int, ...] = (4324953,)  # Familial articular hypermobility syndrome
+HSD_NAME_REGEX = r"(hypermobility spectrum|benign.*hypermobil|generalized.*joint hypermobil|familial articular hypermobil)"
+
+# Column names prohibited in Git-tracked summary tables
+PROHIBITED_ID_COLUMNS: frozenset[str] = frozenset(
+    {"person_id", "sample_id", "research_id", "participant_id", "s"}
+)

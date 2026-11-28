@@ -1,0 +1,316 @@
+"""Phase 4: Export AoU-compliant aggregate tables and figures from outputs/ to results/."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from hedspace.compliance import check_dataframe_aou_compliance
+from hedspace.metrics import expected_calibration_error, summarize_outer_folds
+
+
+def export_paper_results(
+    outputs_dir: str | Path = "outputs",
+    results_dir: str | Path = "results",
+    min_cell_size: int = 20,
+    top_n_features: int = 30,
+) -> dict[str, Path]:
+    """Aggregate Workbench ``outputs/`` into AoU-compliant Git-tracked ``results/`` deliverables."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    from sklearn.metrics import precision_recall_curve, roc_curve
+
+    out_root = Path(outputs_dir)
+    res_root = Path(results_dir)
+    tables_dir = res_root / "tables"
+    figs_dir = res_root / "figures"
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    figs_dir.mkdir(parents=True, exist_ok=True)
+
+    runs_dir = out_root / "runs"
+    if not runs_dir.exists():
+        raise FileNotFoundError(f"No runs directory found at {runs_dir}")
+
+    grouped_metrics: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    grouped_oofs: dict[tuple[Any, ...], list[pd.DataFrame]] = {}
+    grouped_imps: dict[tuple[Any, ...], list[pd.DataFrame]] = {}
+    run_ids: list[str] = []
+
+    for rdir in sorted(runs_dir.iterdir()):
+        if not rdir.is_dir():
+            continue
+        cfg_p = rdir / "config.json"
+        met_p = rdir / "metrics.json"
+        if not (cfg_p.exists() and met_p.exists()):
+            continue
+        cfg = json.loads(cfg_p.read_text())
+        met = json.loads(met_p.read_text())
+        run_ids.append(rdir.name)
+        key = (
+            cfg.get("stage"),
+            cfg.get("feature_mode"),
+            cfg.get("model"),
+            bool(cfg.get("permutation_check", False)),
+        )
+        grouped_metrics.setdefault(key, []).append(met)
+        oof_p = rdir / "oof_predictions.parquet"
+        if oof_p.exists():
+            grouped_oofs.setdefault(key, []).append(pd.read_parquet(oof_p))
+        imp_p = rdir / "feature_importance.parquet"
+        if imp_p.exists():
+            grouped_imps.setdefault(key, []).append(pd.read_parquet(imp_p))
+
+    if not grouped_metrics:
+        raise ValueError(f"No completed run artifacts found under {runs_dir}")
+
+    # 1. Stage x Model comparison table
+    comp_rows: list[dict[str, Any]] = []
+    stage0_baselines: dict[str, tuple[float, float]] = {}
+
+    for key, m_list in sorted(grouped_metrics.items()):
+        stage, fmode, model_name, perm = key
+        summ = summarize_outer_folds(m_list)
+        min_fold_pos = min(int(m["n_pos"]) for m in m_list)
+        min_fold_n = min(int(m["n_samples"]) for m in m_list)
+        row = {
+            "stage": stage,
+            "feature_mode": fmode,
+            "model": model_name,
+            "permutation_check": perm,
+            "n_outer_folds": len(m_list),
+            "min_fold_n_pos": min_fold_pos,
+            "min_fold_n_total": min_fold_n,
+        }
+        for metric_name in ("pr_auc", "roc_auc", "brier", "ece", "f1", "precision", "recall"):
+            if metric_name in summ:
+                row[f"{metric_name}_mean"] = summ[metric_name]["mean"]
+                row[f"{metric_name}_ci95_low"] = summ[metric_name]["ci95_low"]
+                row[f"{metric_name}_ci95_high"] = summ[metric_name]["ci95_high"]
+        if stage == 0 and not perm:
+            stage0_baselines[str(model_name)] = (
+                row.get("pr_auc_mean", float("nan")),
+                row.get("roc_auc_mean", float("nan")),
+            )
+        comp_rows.append(row)
+
+    comp_df = pd.DataFrame(comp_rows)
+    comp_df["delta_pr_auc_vs_stage0"] = [
+        (r["pr_auc_mean"] - stage0_baselines[str(r["model"])][0])
+        if (not r["permutation_check"] and str(r["model"]) in stage0_baselines)
+        else float("nan")
+        for _, r in comp_df.iterrows()
+    ]
+    comp_df["delta_roc_auc_vs_stage0"] = [
+        (r["roc_auc_mean"] - stage0_baselines[str(r["model"])][1])
+        if (not r["permutation_check"] and str(r["model"]) in stage0_baselines)
+        else float("nan")
+        for _, r in comp_df.iterrows()
+    ]
+
+    check_dataframe_aou_compliance(
+        comp_df,
+        count_cols=["min_fold_n_pos", "min_fold_n_total"],
+        min_cell_size=min_cell_size,
+    )
+    comp_csv = tables_dir / "stage_model_comparison.csv"
+    comp_df.to_csv(comp_csv, index=False)
+
+    exported: dict[str, Path] = {"stage_model_comparison": comp_csv}
+
+    # 2. Grid-search summary table + sensitivity plot
+    grid_parquet = out_root / "grid_search_results.parquet"
+    if grid_parquet.exists():
+        grid_df = pd.read_parquet(grid_parquet)
+        group_cols = [
+            c
+            for c in grid_df.columns
+            if c in {"stage", "feature_mode", "model", "permutation_check"}
+            or c.startswith("rep_")
+            or c.startswith("hp_")
+        ]
+        gs_summary = (
+            grid_df.groupby(group_cols, dropna=False)
+            .agg(
+                inner_pr_auc_mean=("inner_pr_auc_mean", "mean"),
+                inner_pr_auc_std=("inner_pr_auc_mean", "std"),
+                n_outer_folds_eval=("outer_fold", "nunique"),
+            )
+            .reset_index()
+            .sort_values("inner_pr_auc_mean", ascending=False)
+        )
+        check_dataframe_aou_compliance(gs_summary, count_cols=[], min_cell_size=min_cell_size)
+        gs_csv = tables_dir / "grid_search_summary.csv"
+        gs_summary.to_csv(gs_csv, index=False)
+        exported["grid_search_summary"] = gs_csv
+
+        if "rep_n_variants" in gs_summary.columns:
+            s1_sub = gs_summary[(gs_summary["stage"] == 1) & (~gs_summary["permutation_check"])].copy()
+            if not s1_sub.empty:
+                s1_sub["n_variants_num"] = pd.to_numeric(s1_sub["rep_n_variants"], errors="coerce")
+                fig, ax = plt.subplots(figsize=(7, 4))
+                for mname, grp in s1_sub.groupby("model"):
+                    agg = grp.groupby("n_variants_num")["inner_pr_auc_mean"].max().sort_index()
+                    ax.plot(agg.index, agg.values, marker="o", label=str(mname))
+                ax.set_xscale("log")
+                ax.set_xlabel("Number of Fold-Screened Variants (Stage 1)")
+                ax.set_ylabel("Best Inner-CV PR-AUC")
+                ax.set_title("Stage 1 Sensitivity to Variant Count")
+                ax.legend()
+                fig.tight_layout()
+                sens_fig = figs_dir / "stage1_n_variants_sensitivity.png"
+                fig.savefig(sens_fig, dpi=200)
+                plt.close(fig)
+                exported["stage1_n_variants_sensitivity"] = sens_fig
+
+    # 3. Top feature importance summary (aggregate importance only — no carrier counts)
+    imp_rows: list[pd.DataFrame] = []
+    for key, dfs in sorted(grouped_imps.items()):
+        stage, fmode, model_name, perm = key
+        if perm:
+            continue
+        comb = pd.concat(dfs, ignore_index=True)
+        agg = (
+            comb.groupby("feature", as_index=False)["importance"]
+            .mean()
+            .sort_values("importance", ascending=False)
+            .head(top_n_features)
+        )
+        agg.insert(0, "model", str(model_name))
+        agg.insert(0, "feature_mode", str(fmode))
+        agg.insert(0, "stage", stage)
+        imp_rows.append(agg)
+
+    if imp_rows:
+        imp_summary = pd.concat(imp_rows, ignore_index=True)
+        check_dataframe_aou_compliance(imp_summary, count_cols=[], min_cell_size=min_cell_size)
+        imp_csv = tables_dir / "top_features_summary.csv"
+        imp_summary.to_csv(imp_csv, index=False)
+        exported["top_features_summary"] = imp_csv
+
+    # 4. Mean interpolated PR & ROC curves + binned (>=20/bin) calibration curves
+    non_perm_oofs = {k: v for k, v in grouped_oofs.items() if not k[3]}
+    if non_perm_oofs:
+        fig, (ax_pr, ax_roc) = plt.subplots(1, 2, figsize=(11, 4.5))
+        recall_grid = np.linspace(0.0, 1.0, 101)
+        fpr_grid = np.linspace(0.0, 1.0, 101)
+
+        cal_fig, cal_ax = plt.subplots(figsize=(5.5, 5))
+        cal_ax.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Perfect")
+
+        for (stage, fmode, model_name, _), fold_dfs in sorted(non_perm_oofs.items()):
+            label_str = f"S{stage} ({fmode}) {model_name}"
+            pr_interp_list: list[np.ndarray] = []
+            tpr_interp_list: list[np.ndarray] = []
+            all_y: list[np.ndarray] = []
+            all_p: list[np.ndarray] = []
+
+            for fdf in fold_dfs:
+                y_f = fdf["label"].to_numpy(dtype=np.int64)
+                p_f = fdf["cal_prob"].to_numpy(dtype=np.float64)
+                all_y.append(y_f)
+                all_p.append(p_f)
+                if y_f.sum() == 0 or (len(y_f) - y_f.sum()) == 0:
+                    continue
+                prec, rec, _ = precision_recall_curve(y_f, p_f)
+                pr_interp_list.append(np.interp(recall_grid, rec[::-1], prec[::-1]))
+                fpr, tpr, _ = roc_curve(y_f, p_f)
+                tpr_interp_list.append(np.interp(fpr_grid, fpr, tpr))
+
+            if pr_interp_list:
+                pr_mat = np.vstack(pr_interp_list)
+                pr_mean = pr_mat.mean(axis=0)
+                pr_sd = pr_mat.std(axis=0)
+                ax_pr.plot(recall_grid, pr_mean, label=label_str)
+                ax_pr.fill_between(recall_grid, np.clip(pr_mean - pr_sd, 0, 1), np.clip(pr_mean + pr_sd, 0, 1), alpha=0.15)
+
+                tpr_mat = np.vstack(tpr_interp_list)
+                tpr_mean = tpr_mat.mean(axis=0)
+                tpr_sd = tpr_mat.std(axis=0)
+                ax_roc.plot(fpr_grid, tpr_mean, label=label_str)
+                ax_roc.fill_between(fpr_grid, np.clip(tpr_mean - tpr_sd, 0, 1), np.clip(tpr_mean + tpr_sd, 0, 1), alpha=0.15)
+
+            y_cat = np.concatenate(all_y)
+            p_cat = np.concatenate(all_p)
+            _, bins = expected_calibration_error(y_cat, p_cat, n_bins=10)
+            valid_bins = [b for b in bins if b["count"] >= min_cell_size]
+            if valid_bins:
+                cal_ax.plot(
+                    [b["mean_pred"] for b in valid_bins],
+                    [b["emp_rate"] for b in valid_bins],
+                    marker="o",
+                    label=label_str,
+                )
+
+        ax_pr.set(xlabel="Recall", ylabel="Precision", title="Outer-Fold Mean PR Curve (±1 SD)")
+        ax_pr.legend(fontsize=7)
+        ax_roc.plot([0, 1], [0, 1], linestyle="--", color="gray")
+        ax_roc.set(xlabel="False Positive Rate", ylabel="True Positive Rate", title="Outer-Fold Mean ROC Curve (±1 SD)")
+        ax_roc.legend(fontsize=7)
+        fig.tight_layout()
+        pr_roc_fig = figs_dir / "pr_roc_curves.png"
+        fig.savefig(pr_roc_fig, dpi=200)
+        plt.close(fig)
+        exported["pr_roc_curves"] = pr_roc_fig
+
+        cal_ax.set(xlabel="Mean Predicted Probability", ylabel="Observed Event Rate", title="Binned Calibration (bins n>=20)")
+        cal_ax.legend(fontsize=7)
+        cal_fig.tight_layout()
+        cal_path = figs_dir / "calibration_curves.png"
+        cal_fig.savefig(cal_path, dpi=200)
+        plt.close(cal_fig)
+        exported["calibration_curves"] = cal_path
+
+    # 5. Manifest summary
+    manifest_md = res_root / "MANIFEST.md"
+    lines = [
+        "# Exported Paper Results (AoU-Compliant Aggregates)",
+        "",
+        f"- **Exported (UTC):** {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')}",
+        f"- **Minimum Cell Size Enforced:** `>= {min_cell_size}`",
+        f"- **Source Runs Included:** {len(run_ids)}",
+        "",
+        "## Files",
+    ]
+    for name, path in exported.items():
+        lines.append(f"- `{name}`: `{path.relative_to(res_root)}`")
+    manifest_md.write_text("\n".join(lines) + "\n")
+    exported["manifest"] = manifest_md
+    return exported
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--outputs-dir", default="outputs")
+    parser.add_argument("--results-dir", default="results")
+    parser.add_argument("--min-cell-size", type=int, default=20)
+    parser.add_argument("--top-n-features", type=int, default=30)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    exported = export_paper_results(
+        outputs_dir=args.outputs_dir,
+        results_dir=args.results_dir,
+        min_cell_size=args.min_cell_size,
+        top_n_features=args.top_n_features,
+    )
+    print(f"Exported {len(exported)} AoU-compliant result artifact(s) to {args.results_dir}/")
+
+
+if __name__ == "__main__":
+    main()
