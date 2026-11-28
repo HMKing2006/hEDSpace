@@ -18,6 +18,7 @@ for p in (SRC_DIR, SCRIPTS_DIR):
         sys.path.insert(0, str(p))
 
 import build_cohort_manifest as bcm
+import extract_exome_matrices as eem
 from hedspace.cache import ArtifactStore, make_run_id
 from hedspace.compliance import (
     AoUComplianceError,
@@ -187,6 +188,22 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
         kept_big = bcm.prune_related_samples(big_ids, big_cases, big_pairs)
         for a, b in big_pairs:
             self.assertFalse(a in kept_big and b in kept_big)
+
+    def test_vat_export_sql_schema(self) -> None:
+        sql = eem.build_vat_export_sql(
+            "wb-silky-artichoke-2408.variant_annotation_table_CDRv9.v9_vat_bigquery",
+            "gs://bucket/vat_*.parquet",
+        )
+        for token in (
+            "ARRAY_TO_STRING(consequence",
+            "gnomad_max_af",
+            "gvs_max_af",
+            "splice_ai_acceptor_gain_score",
+            "is_canonical_transcript",
+            "mane_select_name",
+            "QUALIFY ROW_NUMBER()",
+        ):
+            self.assertIn(token, sql)
 
 
 if __name__ == "__main__":

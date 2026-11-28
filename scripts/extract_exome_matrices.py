@@ -1,8 +1,9 @@
-"""Phase 2 (Stages 2 & 3): Single-pass Hail/Spark extractor for gene & rare-burden matrices."""
+"""Phase 2 (Stages 2 & 3): Canonical VAT export & single-pass Hail/Spark Exome extractor."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -17,6 +18,10 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from hedspace.cache import ArtifactStore
+from hedspace.constants import DEFAULT_GCP_PROJECT, DEFAULT_GCS_ARTIFACTS_PREFIX
+
+DEFAULT_VAT_BQ_TABLE = "wb-silky-artichoke-2408.variant_annotation_table_CDRv9.v9_vat_bigquery"
+DEFAULT_VAT_GCS_URI = f"{DEFAULT_GCS_ARTIFACTS_PREFIX}/vat_canonical_parquet/vat_*.parquet"
 
 PLOF_CONSEQUENCES = (
     "stop_gained",
@@ -35,11 +40,74 @@ NONSYN_CONSEQUENCES = (
 )
 
 
+def build_vat_export_sql(vat_bq_table: str, vat_gcs_uri: str) -> str:
+    """Build BigQuery EXPORT DATA SQL collapsing v9_vat_bigquery to 1 canonical row per variant."""
+    return f"""
+EXPORT DATA OPTIONS(
+    uri='{vat_gcs_uri}',
+    format='PARQUET',
+    overwrite=true
+) AS
+SELECT
+    contig,
+    position,
+    ref_allele,
+    alt_allele,
+    gene_symbol,
+    LOWER(ARRAY_TO_STRING(consequence, ',')) AS consequence,
+    GREATEST(
+        COALESCE(gnomad_all_af, 0.0),
+        COALESCE(gnomad_max_af, 0.0),
+        COALESCE(gvs_all_af, 0.0),
+        COALESCE(gvs_max_af, 0.0)
+    ) AS vat_af_max,
+    COALESCE(revel, 0.0) AS revel,
+    CASE WHEN LoF = 'HC' THEN 1 ELSE 0 END AS lof_hc,
+    GREATEST(
+        COALESCE(splice_ai_acceptor_gain_score, 0.0),
+        COALESCE(splice_ai_acceptor_loss_score, 0.0),
+        COALESCE(splice_ai_donor_gain_score, 0.0),
+        COALESCE(splice_ai_donor_loss_score, 0.0)
+    ) AS splice_ai_max
+FROM `{vat_bq_table}`
+WHERE gene_symbol IS NOT NULL
+  AND gene_symbol != ''
+  AND contig IS NOT NULL
+  AND position IS NOT NULL
+  AND ref_allele IS NOT NULL
+  AND alt_allele IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY contig, position, ref_allele, alt_allele
+    ORDER BY
+        (mane_select_name IS NOT NULL) DESC,
+        COALESCE(is_canonical_transcript, FALSE) DESC,
+        (LoF = 'HC') DESC,
+        COALESCE(revel, -1.0) DESC
+) = 1
+""".strip()
+
+
+def export_canonical_vat_parquet(project: str, vat_bq_table: str, vat_gcs_uri: str) -> None:
+    """Execute BigQuery EXPORT DATA to stage deduplicated canonical VAT Parquet in GCS."""
+    from google.cloud import bigquery
+
+    client = bigquery.Client(project=project)
+    sql = build_vat_export_sql(vat_bq_table, vat_gcs_uri)
+    print(f"Exporting canonical VAT Parquet from {vat_bq_table} -> {vat_gcs_uri} ...", flush=True)
+    job = client.query(sql)
+    job.result()
+    print("Canonical VAT Parquet export complete.", flush=True)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True, help="Path to manifest_natural_prevalence.parquet")
-    parser.add_argument("--exome-mt", required=True, help="GCS path to CDRv9 dense Exome MatrixTable")
-    parser.add_argument("--vat-path", required=True, help="BigQuery project.dataset.table or gs:// VAT path")
+    parser.add_argument("--export-vat-only", action="store_true", help="Run BigQuery canonical VAT export and exit.")
+    parser.add_argument("--project", default=os.getenv("GOOGLE_CLOUD_PROJECT", DEFAULT_GCP_PROJECT))
+    parser.add_argument("--vat-bq-table", default=DEFAULT_VAT_BQ_TABLE)
+    parser.add_argument("--vat-gcs-uri", default=DEFAULT_VAT_GCS_URI)
+    parser.add_argument("--manifest", help="Path to manifest_natural_prevalence.parquet")
+    parser.add_argument("--exome-mt", help="GCS path to CDRv9 dense Exome MatrixTable")
+    parser.add_argument("--vat-path", default=DEFAULT_VAT_GCS_URI, help="GCS Parquet glob, .ht, or BQ table")
     parser.add_argument("--out-dir", default="data/exome_matrices", help="Cloud-only output directory")
     parser.add_argument("--tmp-parquet-dir", default="data/exome_tmp_parquet", help="Temp Parquet staging dir")
     parser.add_argument("--interval", default=None, help="Optional GRCh38 smoke-test interval (e.g. chr22)")
@@ -51,20 +119,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _load_vat_hail_table(hl: Any, vat_path: str) -> Any:
-    """Load variant_annotation_table_CDRv9 from BigQuery, Hail Table (.ht), or Parquet/TSV."""
+    """Load pre-exported canonical VAT Parquet, Hail Table (.ht), or BigQuery table."""
     if vat_path.endswith(".ht") or vat_path.endswith(".ht/"):
         return hl.read_table(vat_path)
-    if vat_path.startswith("gs://") or Path(vat_path).exists():
-        if vat_path.endswith(".parquet") or "parquet" in vat_path:
-            spark = hl.current_backend()._jbackend.sparkContext() if hasattr(hl.current_backend(), "_jbackend") else None
-            _ = spark
-            from pyspark.sql import SparkSession
+    if vat_path.startswith("gs://") or Path(vat_path).exists() or "*" in vat_path:
+        from pyspark.sql import SparkSession
 
-            df = SparkSession.getActiveSession().read.parquet(vat_path)
+        spark = SparkSession.getActiveSession()
+        if "parquet" in vat_path.lower() or vat_path.endswith(".parquet"):
+            df = spark.read.parquet(vat_path)
             return hl.Table.from_spark(df)
         return hl.import_table(vat_path, impute=True)
 
-    # BigQuery project.dataset.table via spark-bigquery connector
     from pyspark.sql import SparkSession
 
     spark = SparkSession.getActiveSession()
@@ -73,10 +139,9 @@ def _load_vat_hail_table(hl: Any, vat_path: str) -> Any:
 
 
 def _normalize_vat_table(hl: Any, vat_ht: Any) -> Any:
-    """Standardize locus, alleles, gene_symbol, consequence, af_max, revel, alphamissense, cadd."""
+    """Normalize canonical VAT Parquet or raw v9_vat_bigquery columns to (locus, alleles)-keyed HT."""
     fields = set(vat_ht.row)
 
-    # Construct locus & alleles key if VAT uses contig/position/ref/alt columns
     if "locus" not in fields or "alleles" not in fields:
         contig_col = next(c for c in ("contig", "chrom", "chr") if c in fields)
         pos_col = next(c for c in ("position", "pos") if c in fields)
@@ -97,26 +162,56 @@ def _normalize_vat_table(hl: Any, vat_ht: Any) -> Any:
     if gene_col is None or csq_col is None:
         raise KeyError(f"VAT missing gene or consequence columns; found: {sorted(vat_ht.row)}")
 
-    af_candidates = [
-        hl.coalesce(hl.float64(vat_ht[c]), 0.0)
-        for c in ("gnomad_all_af", "gnomad_af", "aou_af", "af", "AF", "gnomAD_AF")
-        if c in vat_ht.row
-    ]
-    af_expr = hl.max(af_candidates) if af_candidates else hl.float64(0.0)
+    # Handle ARRAY<STRING> consequence if loaded directly from raw BQ without canonical Parquet export
+    csq_dtype = vat_ht[csq_col].dtype
+    if isinstance(csq_dtype, hl.tarray):
+        csq_expr = hl.delimit(vat_ht[csq_col], ",").lower()
+    else:
+        csq_expr = hl.str(vat_ht[csq_col]).lower()
 
-    revel_col = next((c for c in ("revel", "REVEL", "revel_score") if c in vat_ht.row), None)
-    am_col = next((c for c in ("alphamissense_pathogenicity", "am_pathogenicity", "alphamissense_score") if c in vat_ht.row), None)
-    cadd_col = next((c for c in ("cadd_phred", "CADD_PHRED", "cadd") if c in vat_ht.row), None)
+    if "vat_af_max" in vat_ht.row:
+        af_expr = hl.coalesce(hl.float64(vat_ht.vat_af_max), 0.0)
+    else:
+        af_candidates = [
+            hl.coalesce(hl.float64(vat_ht[c]), 0.0)
+            for c in ("gnomad_all_af", "gnomad_max_af", "gvs_all_af", "gvs_max_af")
+            if c in vat_ht.row
+        ]
+        af_expr = hl.max(af_candidates) if af_candidates else hl.float64(0.0)
+
+    if "lof_hc" in vat_ht.row:
+        lof_expr = hl.coalesce(hl.int32(vat_ht.lof_hc), 0)
+    elif "LoF" in vat_ht.row:
+        lof_expr = hl.if_else(hl.coalesce(hl.str(vat_ht.LoF), "") == "HC", 1, 0)
+    else:
+        lof_expr = hl.int32(0)
+
+    if "splice_ai_max" in vat_ht.row:
+        splice_expr = hl.coalesce(hl.float64(vat_ht.splice_ai_max), 0.0)
+    else:
+        sai_cols = [
+            hl.coalesce(hl.float64(vat_ht[c]), 0.0)
+            for c in (
+                "splice_ai_acceptor_gain_score",
+                "splice_ai_acceptor_loss_score",
+                "splice_ai_donor_gain_score",
+                "splice_ai_donor_loss_score",
+            )
+            if c in vat_ht.row
+        ]
+        splice_expr = hl.max(sai_cols) if sai_cols else hl.float64(0.0)
+
+    revel_expr = hl.coalesce(hl.float64(vat_ht.revel), 0.0) if "revel" in vat_ht.row else hl.float64(0.0)
 
     vat_ht = vat_ht.select(
         locus=vat_ht.locus,
         alleles=vat_ht.alleles,
         gene_symbol=hl.str(vat_ht[gene_col]),
-        consequence=hl.str(vat_ht[csq_col]).lower(),
+        consequence=csq_expr,
         vat_af_max=af_expr,
-        revel=hl.coalesce(hl.float64(vat_ht[revel_col]), 0.0) if revel_col else hl.float64(0.0),
-        alphamissense=hl.coalesce(hl.float64(vat_ht[am_col]), 0.0) if am_col else hl.float64(0.0),
-        cadd=hl.coalesce(hl.float64(vat_ht[cadd_col]), 0.0) if cadd_col else hl.float64(0.0),
+        revel=revel_expr,
+        lof_hc=lof_expr,
+        splice_ai_max=splice_expr,
     )
     vat_ht = vat_ht.filter(hl.is_defined(vat_ht.gene_symbol) & (vat_ht.gene_symbol != ""))
     return vat_ht.key_by("locus", "alleles")
@@ -168,6 +263,13 @@ def _build_csr_dict_from_parquet(
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.export_vat_only:
+        export_canonical_vat_parquet(args.project, args.vat_bq_table, args.vat_gcs_uri)
+        return
+
+    if not args.manifest or not args.exome_mt:
+        raise SystemExit("--manifest and --exome-mt are required unless --export-vat-only is set.")
+
     import hail as hl
     import pandas as pd
 
@@ -212,13 +314,13 @@ def main(argv: list[str] | None = None) -> None:
         csq=ann.consequence,
         af_max=hl.max(ann.vat_af_max, hl.coalesce(mt.ctrl_af, 0.0)),
         revel=ann.revel,
-        alphamissense=ann.alphamissense,
-        cadd=ann.cadd,
+        lof_hc=ann.lof_hc,
+        splice_ai_max=ann.splice_ai_max,
     )
     mt = mt.filter_rows(hl.is_defined(mt.gene))
 
-    is_plof = hl.literal(set(PLOF_CONSEQUENCES)).any(lambda p: mt.csq.contains(p))
-    is_nonsyn = hl.literal(set(NONSYN_CONSEQUENCES)).any(lambda p: mt.csq.contains(p))
+    is_plof = (mt.lof_hc == 1) | hl.literal(set(PLOF_CONSEQUENCES)).any(lambda p: mt.csq.contains(p))
+    is_nonsyn = (mt.lof_hc == 1) | hl.literal(set(NONSYN_CONSEQUENCES)).any(lambda p: mt.csq.contains(p))
     is_mis = mt.csq.contains("missense_variant")
     inv_af_w = 1.0 / hl.sqrt(hl.max(mt.af_max, 1e-5))
 
@@ -227,11 +329,10 @@ def main(argv: list[str] | None = None) -> None:
         is_nonsyn=is_nonsyn,
         is_mis_0p5=is_mis & (mt.revel >= 0.5),
         is_mis_0p7=is_mis & (mt.revel >= 0.7),
-        is_mis_am_cadd=is_mis & ((mt.alphamissense >= 0.564) | (mt.cadd >= 20.0)),
+        is_mis_rev_sai=(is_mis & (mt.revel >= 0.5)) | (mt.splice_ai_max >= 0.2),
         inv_af_w=inv_af_w,
     )
 
-    # Single-pass gene-level aggregation in Spark across Stage 2 and Stage 3 definitions
     d = hl.coalesce(mt.GT.n_alt_alleles(), 0)
     agg_exprs: dict[str, Any] = {
         "s2_all_coding_dosage_sum": hl.agg.sum(d),
@@ -246,7 +347,7 @@ def main(argv: list[str] | None = None) -> None:
         for mis_name, mis_cond in (
             ("revel_0p5", mt.is_mis_0p5),
             ("revel_0p7", mt.is_mis_0p7),
-            ("alphamissense_or_cadd20", mt.is_mis_am_cadd),
+            ("revel_0p5_or_spliceai", mt.is_mis_rev_sai),
         ):
             agg_exprs[f"s3_missense_{mis_name}_af_{af_tag}_unweighted_count"] = hl.agg.sum(
                 hl.if_else(in_af & mis_cond, d, 0)
@@ -282,7 +383,6 @@ def main(argv: list[str] | None = None) -> None:
     manifest[["person_id", "label"]].to_parquet(s2_dir / "stage2_samples.parquet", index=False)
     manifest[["person_id", "label"]].to_parquet(s3_dir / "stage3_samples.parquet", index=False)
 
-    # Save Stage 2 matrices (dosage_sum + binary_carrier)
     s2_map = {
         "all_coding": csrs["s2_all_coding_dosage_sum"],
         "nonsynonymous_plus_lof": csrs["s2_nonsyn_dosage_sum"],
@@ -293,7 +393,6 @@ def main(argv: list[str] | None = None) -> None:
         bin_mat.eliminate_zeros()
         sparse.save_npz(s2_dir / f"stage2_{scope}_binary_carrier.npz", bin_mat)
 
-    # Save Stage 3 matrices
     for col, mat in csrs.items():
         if col.startswith("s3_"):
             fname = col.replace("s3_", "stage3_") + ".npz"

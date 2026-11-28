@@ -81,17 +81,17 @@ def _train_mlp(
     pos_idx = np.where(y_tr == 1)[0]
     neg_idx = np.where(y_tr == 0)[0]
     n_samples = X_tr.shape[0]
-    steps_per_epoch = max(1, math.ceil(n_samples / batch_size))
+    steps_per_epoch = min(max(1, math.ceil(n_samples / batch_size)), 120)
 
     best_score = -1.0
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    patience = 6
+    patience = 4
     stale = 0
 
     for _epoch in range(max_epochs):
         model.train()
         # Positive-aware mini-batching guarantees each batch sees positives under ~0.2% prevalence
-        perm_neg = np_rng.permutation(neg_idx)
+        perm_neg = np_rng.permutation(neg_idx)[: steps_per_epoch * batch_size]
         neg_chunks = np.array_split(perm_neg, steps_per_epoch)
         n_pos_per_batch = max(1, min(len(pos_idx), max(4, batch_size // 64)))
 
@@ -176,24 +176,48 @@ def fit_and_predict(
 
     if model_name == "logistic_regression":
         import warnings
-        from sklearn.linear_model import LogisticRegression
+        from sklearn.linear_model import LogisticRegression, SGDClassifier
 
-        penalty = hparams.get("penalty", "l2")
-        solver = "lbfgs" if penalty == "l2" else "saga"
-        kwargs: dict[str, Any] = {
-            "penalty": penalty,
-            "C": float(hparams.get("C", 1.0)),
-            "class_weight": hparams.get("class_weight"),
-            "solver": solver,
-            "max_iter": 500,
-            "tol": 1e-3,
-            "random_state": seed,
-        }
-        if penalty == "elasticnet":
-            kwargs["l1_ratio"] = float(hparams.get("l1_ratio", 0.5))
+        penalty = str(hparams.get("penalty", "l2"))
+        C = float(hparams.get("C", 1.0))
+        class_weight = hparams.get("class_weight")
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
-            clf = LogisticRegression(**kwargs)
+            warnings.simplefilter("ignore", UserWarning)
+            if penalty == "l2":
+                clf = LogisticRegression(
+                    C=C,
+                    class_weight=class_weight,
+                    solver="lbfgs",
+                    max_iter=300,
+                    tol=1e-3,
+                    random_state=seed,
+                )
+            elif penalty == "l1":
+                clf = LogisticRegression(
+                    penalty="l1",
+                    C=C,
+                    class_weight=class_weight,
+                    solver="liblinear",
+                    max_iter=200,
+                    tol=1e-3,
+                    random_state=seed,
+                )
+            elif penalty == "elasticnet":
+                alpha = 1.0 / max(1.0, C * max(1, X_tr.shape[0]))
+                clf = SGDClassifier(
+                    loss="log_loss",
+                    penalty="elasticnet",
+                    alpha=alpha,
+                    l1_ratio=float(hparams.get("l1_ratio", 0.5)),
+                    class_weight=class_weight,
+                    max_iter=50,
+                    tol=1e-3,
+                    random_state=seed,
+                )
+            else:
+                raise ValueError(f"Unsupported logistic_regression penalty: {penalty!r}")
             clf.fit(X_tr, y_tr)
         probs = clf.predict_proba(X_ev)[:, 1]
         imp = np.abs(clf.coef_.ravel())

@@ -158,7 +158,7 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                         "plof_plus_damaging_missense",
                         "separate_plof_and_missense_cols",
                     ],
-                    "missense_threshold": ["revel_0p5", "revel_0p7", "alphamissense_or_cadd20"],
+                    "missense_threshold": ["revel_0p5", "revel_0p7", "revel_0p5_or_spliceai"],
                     "weighting": ["unweighted_count", "inverse_af_weighted", "pathogenicity_weighted"],
                     "top_k_genes": [500, 2000, "all"],
                 }
