@@ -1,4 +1,4 @@
-"""Phase 2 (Stage 1): Extract QC-filtered, LD-pruned ACAF variant dosages via Hail/Spark."""
+"""Phase 2 (Stage 1): Extract QC-filtered, LD-pruned, fold-screened ACAF dosages via Hail/Spark."""
 
 from __future__ import annotations
 
@@ -21,10 +21,12 @@ from hedspace.cache import ArtifactStore
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, help="Path to manifest_natural_prevalence.parquet")
+    parser.add_argument("--splits", default=None, help="Path to cv_splits_v1.parquet for fold-internal screening")
     parser.add_argument("--acaf-mt", required=True, help="GCS path to CDRv9 dense ACAF MatrixTable")
     parser.add_argument("--out-dir", default="data/stage1_acaf", help="Cloud-only output directory")
     parser.add_argument("--ld-r2", nargs="+", type=float, default=[0.1, 0.2])
     parser.add_argument("--bp-window-size", type=int, default=500_000)
+    parser.add_argument("--max-variants-per-fold", type=int, default=5000)
     parser.add_argument("--interval", default=None, help="Optional GRCh38 smoke-test interval (e.g. chr22)")
     parser.add_argument("--min-call-rate", type=float, default=0.98)
     parser.add_argument("--min-hwe-p", type=float, default=1e-6)
@@ -41,29 +43,28 @@ def _export_mt_to_sparse_csr(
     n_samples: int,
     out_npz: Path,
     out_variants_parquet: Path,
-) -> tuple[int, int]:
+    extra_row_fields: list[str] | None = None,
+) -> tuple[int, int, Any]:
     """Stream non-reference dosages from a Hail MatrixTable into a compact CSR matrix."""
     import hail as hl
-    import pandas as pd
 
     mt_indexed = mt.add_row_index("var_idx")
-    rows_df = (
-        mt_indexed.rows()
-        .select(
-            "var_idx",
-            contig=mt_indexed.locus.contig,
-            position=mt_indexed.locus.position,
-            ref=mt_indexed.alleles[0],
-            alt=mt_indexed.alleles[1],
-            rsid=mt_indexed.rsid if "rsid" in mt_indexed.row else hl.missing(hl.tstr),
-            ctrl_af=mt_indexed.ctrl_af,
-        )
-        .to_pandas()
-    )
+    select_kwargs: dict[str, Any] = {
+        "contig": mt_indexed.locus.contig,
+        "position": mt_indexed.locus.position,
+        "ref": mt_indexed.alleles[0],
+        "alt": mt_indexed.alleles[1],
+        "rsid": mt_indexed.rsid if "rsid" in mt_indexed.row else hl.missing(hl.tstr),
+        "ctrl_af": mt_indexed.ctrl_af,
+    }
+    for f in extra_row_fields or []:
+        if f in mt_indexed.row:
+            select_kwargs[f] = mt_indexed[f]
+
+    rows_df = mt_indexed.rows().select("var_idx", **select_kwargs).to_pandas()
     rows_df = rows_df.sort_values("var_idx").reset_index(drop=True)
     n_vars = len(rows_df)
 
-    # Extract only non-reference entries (dosage in {1, 2}) to avoid dense ~300k x M allocation
     entries = (
         mt_indexed.filter_entries(hl.is_defined(mt_indexed.GT) & (mt_indexed.GT.n_alt_alleles() > 0))
         .entries()
@@ -78,7 +79,66 @@ def _export_mt_to_sparse_csr(
     out_npz.parent.mkdir(parents=True, exist_ok=True)
     sparse.save_npz(out_npz, X_csr)
     rows_df.to_parquet(out_variants_parquet, index=False)
-    return X_csr.shape[0], X_csr.shape[1]
+    return X_csr.shape[0], X_csr.shape[1], rows_df
+
+
+def _annotate_and_filter_fold_candidates(
+    mt_pruned: Any,
+    n_outer: int,
+    max_variants_per_fold: int,
+) -> tuple[Any, Any]:
+    """Compute training-only Cochran-Armitage |z| per outer fold in Hail and keep union <=5k/fold."""
+    import hail as hl
+    import pandas as pd
+
+    def _fold_abs_z(fold_idx: int):
+        in_train = mt_pruned.outer_fold != fold_idx
+        stats = hl.agg.filter(
+            in_train & hl.is_defined(mt_pruned.GT),
+            hl.struct(
+                n=hl.agg.count(),
+                sum_y=hl.agg.sum(mt_pruned.label),
+                sum_x=hl.agg.sum(mt_pruned.GT.n_alt_alleles()),
+                sum_x2=hl.agg.sum(mt_pruned.GT.n_alt_alleles() ** 2),
+                sum_xy=hl.agg.sum(mt_pruned.GT.n_alt_alleles() * mt_pruned.label),
+            ),
+        )
+        n = hl.float64(stats.n)
+        y_mean = hl.float64(stats.sum_y) / n
+        ss_y = n * y_mean * (1.0 - y_mean)
+        cov_num = hl.float64(stats.sum_xy) - y_mean * hl.float64(stats.sum_x)
+        ss_x = hl.max(hl.float64(stats.sum_x2) - (hl.float64(stats.sum_x) ** 2) / n, 0.0)
+        denom = hl.sqrt(ss_x * ss_y)
+        return hl.if_else(denom > 1e-12, hl.abs(hl.sqrt(n) * (cov_num / denom)), 0.0)
+
+    mt_scored = mt_pruned.annotate_rows(
+        fold_abs_z=hl.array([_fold_abs_z(f) for f in range(n_outer)])
+    ).persist()
+
+    rows_ht = mt_scored.rows().select("fold_abs_z")
+    top_sets: dict[int, list[tuple[Any, float]]] = {}
+    union_keys: set[tuple[Any, Any]] = set()
+    for f in range(n_outer):
+        top_rows = (
+            rows_ht.annotate(z=rows_ht.fold_abs_z[f])
+            .order_by(hl.desc("z"))
+            .take(max_variants_per_fold)
+        )
+        top_sets[f] = [((r.locus, r.alleles), float(r.z)) for r in top_rows]
+        for k, _ in top_sets[f]:
+            union_keys.add(k)
+
+    union_df = pd.DataFrame(
+        [{"locus": k[0], "alleles": k[1]} for k in union_keys]
+    )
+    # Build Hail Table of union keys directly via locus/alleles literals
+    union_ht = hl.Table.parallelize(
+        [{"locus": k[0], "alleles": k[1]} for k in union_keys],
+        hl.tstruct(locus=mt_scored.locus.dtype, alleles=mt_scored.alleles.dtype),
+    ).key_by("locus", "alleles")
+
+    mt_union = mt_scored.filter_rows(hl.is_defined(union_ht[mt_scored.row_key]))
+    return mt_union, top_sets
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -88,6 +148,13 @@ def main(argv: list[str] | None = None) -> None:
 
     manifest = pd.read_parquet(args.manifest, columns=["person_id", "label"])
     manifest["person_id"] = manifest["person_id"].astype(str)
+    n_outer = 0
+    if args.splits:
+        splits_df = pd.read_parquet(args.splits, columns=["person_id", "outer_fold"])
+        splits_df["person_id"] = splits_df["person_id"].astype(str)
+        manifest = manifest.merge(splits_df, on="person_id", how="inner")
+        n_outer = int(manifest["outer_fold"].max()) + 1
+
     sample_ids = manifest["person_id"].tolist()
     sample_id_to_row = {sid: idx for idx, sid in enumerate(sample_ids)}
 
@@ -98,7 +165,14 @@ def main(argv: list[str] | None = None) -> None:
         mt = hl.filter_intervals(mt, [hl.parse_locus_interval(args.interval, reference_genome="GRCh38")])
 
     labels_ht = hl.Table.from_pandas(manifest).key_by("person_id")
-    mt = mt.annotate_cols(label=labels_ht[mt.s].label)
+    mt = mt.annotate_cols(
+        label=labels_ht[mt.s].label,
+        **(
+            {"outer_fold": labels_ht[mt.s].outer_fold}
+            if args.splits
+            else {}
+        ),
+    )
     mt = mt.filter_cols(hl.is_defined(mt.label))
 
     # Autosomes only, PASS biallelic SNPs/indels
@@ -107,7 +181,6 @@ def main(argv: list[str] | None = None) -> None:
         mt = mt.filter_rows(hl.is_defined(mt.filters) & (hl.len(mt.filters) == 0))
     mt = mt.filter_rows(hl.is_snp(mt.alleles[0], mt.alleles[1]) | hl.is_indel(mt.alleles[0], mt.alleles[1]))
 
-    # Diploid & entry GQ/DP QC
     gt_ok = mt.GT.ploidy == 2
     if "GQ" in mt.entry:
         gt_ok = gt_ok & (mt.GQ >= args.min_gq)
@@ -115,7 +188,6 @@ def main(argv: list[str] | None = None) -> None:
         gt_ok = gt_ok & (mt.DP >= args.min_dp)
     mt = mt.annotate_entries(GT=hl.or_missing(gt_ok, mt.GT))
 
-    # Group-specific call rate >= 0.98 and control HWE/MAF
     def _group_qc(target_label: int):
         return hl.agg.filter(
             mt.label == target_label,
@@ -147,11 +219,52 @@ def main(argv: list[str] | None = None) -> None:
     for r2 in args.ld_r2:
         pruned_ht = hl.ld_prune(mt.GT, r2=float(r2), bp_window_size=args.bp_window_size)
         mt_pruned = mt.filter_rows(hl.is_defined(pruned_ht[mt.row_key]))
+
+        top_sets = None
+        if args.splits and n_outer > 0:
+            mt_export, top_sets = _annotate_and_filter_fold_candidates(
+                mt_pruned, n_outer=n_outer, max_variants_per_fold=args.max_variants_per_fold
+            )
+        else:
+            mt_export = mt_pruned
+
         r2_tag = f"{r2:g}".replace(".", "p")
         npz_path = out_dir / f"acaf_dosages_r2_{r2_tag}.npz"
         var_path = out_dir / f"acaf_variants_r2_{r2_tag}.parquet"
-        n_samp, n_var = _export_mt_to_sparse_csr(mt_pruned, sample_id_to_row, len(sample_ids), npz_path, var_path)
+        n_samp, n_var, rows_df = _export_mt_to_sparse_csr(
+            mt_export, sample_id_to_row, len(sample_ids), npz_path, var_path
+        )
         print(f"Exported ld_r2={r2}: shape=({n_samp}, {n_var}) -> {npz_path}")
+
+        if top_sets is not None:
+            key_to_col = {
+                (str(c), int(p), str(r), str(a)): int(idx)
+                for idx, c, p, r, a in zip(
+                    rows_df["var_idx"],
+                    rows_df["contig"],
+                    rows_df["position"],
+                    rows_df["ref"],
+                    rows_df["alt"],
+                )
+            }
+            cand_records: list[dict[str, Any]] = []
+            for f, ranked_items in top_sets.items():
+                for rank_i, ((loc, alleles), z_val) in enumerate(ranked_items):
+                    k = (str(loc.contig), int(loc.position), str(alleles[0]), str(alleles[1]))
+                    if k in key_to_col:
+                        cand_records.append(
+                            {
+                                "outer_fold": f,
+                                "rank": rank_i,
+                                "var_col_idx": key_to_col[k],
+                                "train_abs_z": z_val,
+                            }
+                        )
+            cand_path = out_dir / f"acaf_fold_candidates_r2_{r2_tag}.parquet"
+            pd.DataFrame(cand_records).to_parquet(cand_path, index=False)
+            if store:
+                store.upload_file(cand_path, cand_path.name)
+
         if store:
             store.upload_file(npz_path, npz_path.name)
             store.upload_file(var_path, var_path.name)

@@ -1,4 +1,4 @@
-"""Stage 0 covariate preprocessing and Stage 1 fold-internal sparse variant screening."""
+"""Stage 0 covariate preprocessing and Stages 1–3 sparse genomic feature loading/screening."""
 
 from __future__ import annotations
 
@@ -37,12 +37,8 @@ def sparse_trend_zscores(X_csr: sparse.csr_matrix, y: np.ndarray | list[int]) ->
 
     z = np.zeros(X_csr.shape[1], dtype=np.float64)
     valid = denom > 1e-12
-    z[valid] = math_sqrt_n(n) * (cov_num[valid] / denom[valid])
+    z[valid] = float(np.sqrt(n)) * (cov_num[valid] / denom[valid])
     return z
-
-
-def math_sqrt_n(n: float) -> float:
-    return float(np.sqrt(n))
 
 
 def apply_dosage_encoding(
@@ -61,39 +57,64 @@ def apply_dosage_encoding(
     raise ValueError(f"Unsupported Stage 1 dosage encoding: {encoding!r}")
 
 
+def apply_sparse_transform(X_csr: sparse.csr_matrix, transform: str = "raw") -> sparse.csr_matrix:
+    """Apply ``raw`` or ``log1p`` transform strictly to nonzero entries of a sparse CSR matrix."""
+    if not sparse.isspmatrix_csr(X_csr):
+        X_csr = X_csr.tocsr()
+    out = X_csr.astype(np.float32, copy=True)
+    if transform == "raw":
+        return out
+    if transform == "log1p":
+        out.data = np.log1p(np.maximum(out.data, 0.0)).astype(np.float32)
+        return out
+    raise ValueError(f"Unsupported sparse transform: {transform!r}")
+
+
 def rank_variants_train_fold(
     X_train_csr: sparse.csr_matrix,
     y_train: np.ndarray,
     method: str = "train_fold_gwas_p",
     seed: int = 20261128,
 ) -> np.ndarray:
-    """Rank variant column indices strictly inside a training fold (most informative first)."""
+    """Rank feature column indices strictly inside a training fold (most informative first)."""
     if method == "train_fold_gwas_p":
         z = sparse_trend_zscores(X_train_csr, y_train)
         return np.argsort(-np.abs(z), kind="mergesort")
 
     if method == "l1_screen":
+        import warnings
         from sklearn.linear_model import LogisticRegression
         from sklearn.preprocessing import StandardScaler
 
         scaler = StandardScaler(with_mean=False)
         X_scaled = scaler.fit_transform(X_train_csr.astype(np.float32, copy=False))
-        clf = LogisticRegression(
-            penalty="l1",
-            solver="saga",
-            C=0.1,
-            class_weight="balanced",
-            max_iter=200,
-            tol=1e-3,
-            random_state=seed,
-        )
-        clf.fit(X_scaled, y_train)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            clf = LogisticRegression(
+                penalty="l1",
+                solver="saga",
+                C=0.1,
+                class_weight="balanced",
+                max_iter=200,
+                tol=1e-3,
+                random_state=seed,
+            )
+            clf.fit(X_scaled, y_train)
         weights = np.abs(clf.coef_.ravel())
-        # Break zero-weight ties using trend z-scores
         tie_break = np.abs(sparse_trend_zscores(X_train_csr, y_train))
         return np.lexsort((-tie_break, -weights))
 
     raise ValueError(f"Unsupported Stage 1 screening method: {method!r}")
+
+
+def rank_features_train_fold(
+    X_train_csr: sparse.csr_matrix,
+    y_train: np.ndarray,
+    method: str = "train_fold_gwas_p",
+    seed: int = 20261128,
+) -> np.ndarray:
+    """Alias for fold-internal ranking across Stages 1–3 sparse matrices."""
+    return rank_variants_train_fold(X_train_csr, y_train, method=method, seed=seed)
 
 
 class Stage0Preprocessor:
@@ -159,27 +180,14 @@ class Stage0Preprocessor:
         return self.fit(df).transform(df)
 
 
-def load_stage1_dosages(
-    acaf_dir: str | Path,
-    ld_r2: float,
+def _align_csr_to_person_ids(
+    X_raw: sparse.csr_matrix,
+    samples_df: Any,
     person_ids: list[str] | np.ndarray,
-) -> tuple[sparse.csr_matrix, Any]:
-    """Load extracted Stage 1 sparse ACAF dosages and align rows to ``person_ids``."""
-    import pandas as pd
-
-    base = Path(acaf_dir)
-    r2_tag = f"{ld_r2:g}".replace(".", "p")
-    npz_path = base / f"acaf_dosages_r2_{r2_tag}.npz"
-    var_path = base / f"acaf_variants_r2_{r2_tag}.parquet"
-    samp_path = base / "acaf_samples.parquet"
-
-    X_raw = sparse.load_npz(npz_path).tocsr()
-    variants_df = pd.read_parquet(var_path)
-    samples_df = pd.read_parquet(samp_path)
-
+    source_name: str,
+) -> sparse.csr_matrix:
     id_col = "person_id" if "person_id" in samples_df.columns else "sample_id"
     sample_index = {str(pid): idx for idx, pid in enumerate(samples_df[id_col].astype(str))}
-
     row_order: list[int] = []
     missing: list[str] = []
     for pid in person_ids:
@@ -190,8 +198,106 @@ def load_stage1_dosages(
             row_order.append(sample_index[key])
     if missing:
         raise KeyError(
-            f"{len(missing)} manifest participant(s) missing from {samp_path} "
+            f"{len(missing)} manifest participant(s) missing from {source_name} "
             f"(first missing: {missing[0]!r})."
         )
+    return X_raw[row_order]
 
-    return X_raw[row_order], variants_df
+
+def load_stage1_dosages(
+    acaf_dir: str | Path,
+    ld_r2: float,
+    person_ids: list[str] | np.ndarray,
+) -> tuple[sparse.csr_matrix, Any, dict[int, np.ndarray] | None]:
+    """Load Stage 1 sparse ACAF dosages, variant table, and optional per-outer-fold candidate masks."""
+    import pandas as pd
+
+    base = Path(acaf_dir)
+    r2_tag = f"{ld_r2:g}".replace(".", "p")
+    npz_path = base / f"acaf_dosages_r2_{r2_tag}.npz"
+    var_path = base / f"acaf_variants_r2_{r2_tag}.parquet"
+    samp_path = base / "acaf_samples.parquet"
+    cand_path = base / f"acaf_fold_candidates_r2_{r2_tag}.parquet"
+
+    X_raw = sparse.load_npz(npz_path).tocsr()
+    variants_df = pd.read_parquet(var_path)
+    samples_df = pd.read_parquet(samp_path)
+    X_aligned = _align_csr_to_person_ids(X_raw, samples_df, person_ids, str(samp_path))
+
+    fold_candidates: dict[int, np.ndarray] | None = None
+    if cand_path.exists():
+        cand_df = pd.read_parquet(cand_path)
+        fold_candidates = {}
+        for fold_val, grp in cand_df.groupby("outer_fold"):
+            ordered = grp.sort_values("rank")["var_col_idx"].to_numpy(dtype=np.int64)
+            fold_candidates[int(fold_val)] = ordered
+
+    return X_aligned, variants_df, fold_candidates
+
+
+def load_stage2_gene_matrix(
+    stage2_dir: str | Path,
+    consequence_scope: str,
+    aggregation: str,
+    transform: str,
+    person_ids: list[str] | np.ndarray,
+) -> tuple[sparse.csr_matrix, list[str]]:
+    """Load pre-aggregated Stage 2 gene-level sparse matrix and align rows to ``person_ids``."""
+    import pandas as pd
+
+    base = Path(stage2_dir)
+    npz_path = base / f"stage2_{consequence_scope}_{aggregation}.npz"
+    genes_path = base / "stage2_genes.parquet"
+    samp_path = base / "stage2_samples.parquet"
+
+    X_raw = sparse.load_npz(npz_path).tocsr()
+    genes_df = pd.read_parquet(genes_path)
+    samples_df = pd.read_parquet(samp_path)
+    X_aligned = _align_csr_to_person_ids(X_raw, samples_df, person_ids, str(samp_path))
+    X_tx = apply_sparse_transform(X_aligned, transform=transform)
+    gene_names = [f"{g}_{consequence_scope}_{aggregation}" for g in genes_df["gene"].astype(str)]
+    return X_tx, gene_names
+
+
+def _af_tag(max_af: float) -> str:
+    return f"{max_af:g}".replace(".", "p")
+
+
+def load_stage3_rare_burdens(
+    stage3_dir: str | Path,
+    max_af: float,
+    functional_mask: str,
+    missense_threshold: str,
+    weighting: str,
+    person_ids: list[str] | np.ndarray,
+) -> tuple[sparse.csr_matrix, list[str]]:
+    """Load pre-aggregated Stage 3 rare-variant gene burden matrix and combine functional masks."""
+    import pandas as pd
+
+    base = Path(stage3_dir)
+    af_s = _af_tag(float(max_af))
+    genes_df = pd.read_parquet(base / "stage3_genes.parquet")
+    samples_df = pd.read_parquet(base / "stage3_samples.parquet")
+    genes = genes_df["gene"].astype(str).tolist()
+
+    plof_path = base / f"stage3_plof_af_{af_s}_{weighting}.npz"
+    X_plof = _align_csr_to_person_ids(
+        sparse.load_npz(plof_path).tocsr(), samples_df, person_ids, str(base / "stage3_samples.parquet")
+    ).astype(np.float32, copy=False)
+
+    if functional_mask == "plof_only":
+        return X_plof, [f"{g}_plof" for g in genes]
+
+    mis_path = base / f"stage3_missense_{missense_threshold}_af_{af_s}_{weighting}.npz"
+    X_mis = _align_csr_to_person_ids(
+        sparse.load_npz(mis_path).tocsr(), samples_df, person_ids, str(base / "stage3_samples.parquet")
+    ).astype(np.float32, copy=False)
+
+    if functional_mask == "plof_plus_damaging_missense":
+        return (X_plof + X_mis).tocsr(), [f"{g}_plof_or_{missense_threshold}" for g in genes]
+    if functional_mask == "separate_plof_and_missense_cols":
+        X_comb = sparse.hstack([X_plof, X_mis], format="csr")
+        names = [f"{g}_plof" for g in genes] + [f"{g}_{missense_threshold}" for g in genes]
+        return X_comb, names
+
+    raise ValueError(f"Unsupported Stage 3 functional_mask: {functional_mask!r}")

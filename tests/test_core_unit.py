@@ -37,7 +37,7 @@ from hedspace.metrics import (
     select_optimal_threshold,
     summarize_outer_folds,
 )
-from hedspace.screening import apply_dosage_encoding, sparse_trend_zscores
+from hedspace.screening import apply_dosage_encoding, apply_sparse_transform, sparse_trend_zscores
 from hedspace.splits import build_stratification_labels
 
 
@@ -144,13 +144,18 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
         dom = apply_dosage_encoding(X_csr, encoding="dominant_01")
         self.assertTrue(np.all(dom.data == 1.0))
 
+        tx = apply_sparse_transform(X_csr, transform="log1p")
+        np.testing.assert_allclose(tx.toarray(), np.log1p(X_dense), rtol=1e-6, atol=1e-6)
+
     def test_grids_non_empty(self) -> None:
-        for stage in (0, 1):
+        for stage in (0, 1, 2, 3):
             for preset in ("smoke", "coarse", "full"):
                 self.assertGreater(len(get_representation_grid(stage, preset)), 0)
         for model in ("logistic_regression", "random_forest", "xgboost", "mlp"):
             for preset in ("smoke", "coarse", "full"):
                 self.assertGreater(len(get_model_grid(model, preset)), 0)
+        # Verify narrowed MLP coarse grid has 4 fast configs
+        self.assertEqual(len(get_model_grid("mlp", "coarse")), 4)
 
     def test_cohort_sql_and_kinship_pruning(self) -> None:
         sql = bcm.build_cohort_sql("wb-silky-artichoke-2408.C2025Q4R6")

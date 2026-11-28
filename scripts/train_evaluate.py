@@ -1,4 +1,4 @@
-"""Phase 3: Leak-free nested CV grid search and evaluation for Stage 0 and Stage 1."""
+"""Phase 3: Leak-free nested CV grid search and evaluation for Stages 0–3."""
 
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ from hedspace.screening import (
     Stage0Preprocessor,
     apply_dosage_encoding,
     load_stage1_dosages,
+    load_stage2_gene_matrix,
+    load_stage3_rare_burdens,
+    rank_features_train_fold,
     rank_variants_train_fold,
 )
 from hedspace.splits import create_or_load_splits
@@ -38,7 +41,10 @@ def _build_features_for_split(
     train_idx: np.ndarray,
     eval_idx: np.ndarray,
     y_train: np.ndarray,
-    acaf_cache: dict[float, tuple[sparse.csr_matrix, Any]],
+    outer_fold: int,
+    acaf_cache: dict[float, tuple[sparse.csr_matrix, Any, dict[int, np.ndarray] | None]],
+    stage2_cache: dict[tuple[str, str, str], tuple[sparse.csr_matrix, list[str]]],
+    stage3_cache: dict[tuple[float, str, str, str], tuple[sparse.csr_matrix, list[str]]],
     rank_cache: dict[tuple[Any, ...], np.ndarray],
     rank_cache_key_prefix: tuple[Any, ...],
     seed: int,
@@ -61,45 +67,96 @@ def _build_features_for_split(
         assert X_s0_tr is not None and X_s0_ev is not None
         return X_s0_tr, X_s0_ev, s0_names
 
-    # Stage 1 raw ACAF dosage features with cached fold-internal variant ranking
-    ld_r2 = float(rep_params["ld_r2"])
-    encoding = str(rep_params["encoding"])
-    method = str(rep_params["screening_method"])
-    n_variants = int(rep_params["n_variants"])
+    if stage == 1:
+        ld_r2 = float(rep_params["ld_r2"])
+        encoding = str(rep_params["encoding"])
+        method = str(rep_params["screening_method"])
+        n_variants = int(rep_params["n_variants"])
 
-    X_full_csr, variants_df = acaf_cache[ld_r2]
-    X_enc_tr = apply_dosage_encoding(X_full_csr[train_idx], encoding=encoding)
-    X_enc_ev = apply_dosage_encoding(X_full_csr[eval_idx], encoding=encoding)
+        X_full_csr, variants_df, fold_cands = acaf_cache[ld_r2]
+        cand_cols = fold_cands[outer_fold] if (fold_cands is not None and outer_fold in fold_cands) else None
 
-    r_key = rank_cache_key_prefix + (ld_r2, encoding, method)
-    if r_key not in rank_cache:
-        rank_cache[r_key] = rank_variants_train_fold(X_enc_tr, y_train, method=method, seed=seed)
-    ranked_cols = rank_cache[r_key]
-    k = min(n_variants, len(ranked_cols))
-    selected_cols = ranked_cols[:k]
+        X_sub_tr = X_full_csr[train_idx][:, cand_cols] if cand_cols is not None else X_full_csr[train_idx]
+        X_sub_ev = X_full_csr[eval_idx][:, cand_cols] if cand_cols is not None else X_full_csr[eval_idx]
 
-    X_s1_tr = X_enc_tr[:, selected_cols]
-    X_s1_ev = X_enc_ev[:, selected_cols]
+        X_enc_tr = apply_dosage_encoding(X_sub_tr, encoding=encoding)
+        X_enc_ev = apply_dosage_encoding(X_sub_ev, encoding=encoding)
 
-    if "rsid" in variants_df.columns:
-        var_names = [
-            str(r) if r and str(r) != "nan" else f"{c}:{p}"
-            for r, c, p in zip(
-                variants_df.iloc[selected_cols]["rsid"],
-                variants_df.iloc[selected_cols]["contig"],
-                variants_df.iloc[selected_cols]["position"],
-            )
-        ]
+        r_key = rank_cache_key_prefix + ("s1", ld_r2, encoding, method)
+        if r_key not in rank_cache:
+            rank_cache[r_key] = rank_variants_train_fold(X_enc_tr, y_train, method=method, seed=seed)
+        ranked_local = rank_cache[r_key]
+        k = min(n_variants, len(ranked_local))
+        sel_local = ranked_local[:k]
+
+        X_gen_tr = X_enc_tr[:, sel_local]
+        X_gen_ev = X_enc_ev[:, sel_local]
+        orig_cols = cand_cols[sel_local] if cand_cols is not None else sel_local
+
+        if "rsid" in variants_df.columns:
+            gen_names = [
+                str(r) if r and str(r) != "nan" else f"{c}:{p}"
+                for r, c, p in zip(
+                    variants_df.iloc[orig_cols]["rsid"],
+                    variants_df.iloc[orig_cols]["contig"],
+                    variants_df.iloc[orig_cols]["position"],
+                )
+            ]
+        else:
+            gen_names = [f"var_{idx}" for idx in orig_cols]
+
+    elif stage == 2:
+        key2 = (
+            str(rep_params["consequence_scope"]),
+            str(rep_params["aggregation"]),
+            str(rep_params["transform"]),
+        )
+        X_full, all_names = stage2_cache[key2]
+        X_tr_raw = X_full[train_idx]
+        X_ev_raw = X_full[eval_idx]
+        top_k = rep_params["top_k_genes"]
+        if top_k == "all" or int(top_k) >= X_tr_raw.shape[1]:
+            X_gen_tr, X_gen_ev, gen_names = X_tr_raw, X_ev_raw, list(all_names)
+        else:
+            r_key = rank_cache_key_prefix + ("s2", *key2)
+            if r_key not in rank_cache:
+                rank_cache[r_key] = rank_features_train_fold(X_tr_raw, y_train, method="train_fold_gwas_p", seed=seed)
+            sel = rank_cache[r_key][: int(top_k)]
+            X_gen_tr = X_tr_raw[:, sel]
+            X_gen_ev = X_ev_raw[:, sel]
+            gen_names = [all_names[i] for i in sel]
+
+    elif stage == 3:
+        key3 = (
+            float(rep_params["max_af"]),
+            str(rep_params["functional_mask"]),
+            str(rep_params["missense_threshold"]),
+            str(rep_params["weighting"]),
+        )
+        X_full, all_names = stage3_cache[key3]
+        X_tr_raw = X_full[train_idx]
+        X_ev_raw = X_full[eval_idx]
+        top_k = rep_params["top_k_genes"]
+        if top_k == "all" or int(top_k) >= X_tr_raw.shape[1]:
+            X_gen_tr, X_gen_ev, gen_names = X_tr_raw, X_ev_raw, list(all_names)
+        else:
+            r_key = rank_cache_key_prefix + ("s3", *key3)
+            if r_key not in rank_cache:
+                rank_cache[r_key] = rank_features_train_fold(X_tr_raw, y_train, method="train_fold_gwas_p", seed=seed)
+            sel = rank_cache[r_key][: int(top_k)]
+            X_gen_tr = X_tr_raw[:, sel]
+            X_gen_ev = X_ev_raw[:, sel]
+            gen_names = [all_names[i] for i in sel]
     else:
-        var_names = [f"var_{idx}" for idx in selected_cols]
+        raise ValueError(f"Unsupported stage={stage!r}")
 
     if feature_mode == "plus_stage0":
         assert X_s0_tr is not None and X_s0_ev is not None
-        X_tr = sparse.hstack([sparse.csr_matrix(X_s0_tr), X_s1_tr], format="csr")
-        X_ev = sparse.hstack([sparse.csr_matrix(X_s0_ev), X_s1_ev], format="csr")
-        return X_tr, X_ev, s0_names + var_names
+        X_tr = sparse.hstack([sparse.csr_matrix(X_s0_tr), X_gen_tr], format="csr")
+        X_ev = sparse.hstack([sparse.csr_matrix(X_s0_ev), X_gen_ev], format="csr")
+        return X_tr, X_ev, s0_names + gen_names
 
-    return X_s1_tr, X_s1_ev, var_names
+    return X_gen_tr, X_gen_ev, gen_names
 
 
 def _stratified_val_split(y: np.ndarray, val_frac: float = 0.15, seed: int = 20261128) -> tuple[np.ndarray, np.ndarray]:
@@ -117,9 +174,11 @@ def run_training_pipeline(
     grid_preset: str,
     manifest_path: str | Path,
     splits_path: str | Path,
-    acaf_dir: str | Path | None,
-    matched_manifest_path: str | Path | None,
-    out_dir: str | Path,
+    acaf_dir: str | Path | None = None,
+    stage2_dir: str | Path | None = None,
+    stage3_dir: str | Path | None = None,
+    matched_manifest_path: str | Path | None = None,
+    out_dir: str | Path = "outputs",
     gcs_prefix: str | None = None,
     calibrate_method: str = "platt",
     skip_existing: bool = True,
@@ -133,7 +192,6 @@ def run_training_pipeline(
     manifest_df["person_id"] = manifest_df["person_id"].astype(str)
     splits_df = create_or_load_splits(manifest_df, splits_path, seed=seed)
 
-    # Align splits order strictly to manifest order
     splits_aligned = manifest_df[["person_id"]].merge(splits_df, on="person_id", how="left")
     y_all = manifest_df["label"].to_numpy(dtype=np.int64)
     person_ids = manifest_df["person_id"].to_numpy()
@@ -144,12 +202,34 @@ def run_training_pipeline(
         matched_ids = set(m_df["person_id"].astype(str))
 
     rep_grid = get_representation_grid(stage, preset=grid_preset)
-    acaf_cache: dict[float, tuple[sparse.csr_matrix, Any]] = {}
+    acaf_cache: dict[float, tuple[sparse.csr_matrix, Any, dict[int, np.ndarray] | None]] = {}
+    stage2_cache: dict[tuple[str, str, str], tuple[sparse.csr_matrix, list[str]]] = {}
+    stage3_cache: dict[tuple[float, str, str, str], tuple[sparse.csr_matrix, list[str]]] = {}
+
     if stage == 1:
         if not acaf_dir:
             raise ValueError("--acaf-dir is required for Stage 1.")
         for r2 in sorted({float(r["ld_r2"]) for r in rep_grid}):
             acaf_cache[r2] = load_stage1_dosages(acaf_dir, r2, person_ids)
+    elif stage == 2:
+        if not stage2_dir:
+            raise ValueError("--stage2-dir is required for Stage 2.")
+        for r in rep_grid:
+            key2 = (str(r["consequence_scope"]), str(r["aggregation"]), str(r["transform"]))
+            if key2 not in stage2_cache:
+                stage2_cache[key2] = load_stage2_gene_matrix(stage2_dir, *key2, person_ids)
+    elif stage == 3:
+        if not stage3_dir:
+            raise ValueError("--stage3-dir is required for Stage 3.")
+        for r in rep_grid:
+            key3 = (
+                float(r["max_af"]),
+                str(r["functional_mask"]),
+                str(r["missense_threshold"]),
+                str(r["weighting"]),
+            )
+            if key3 not in stage3_cache:
+                stage3_cache[key3] = load_stage3_rare_burdens(stage3_dir, *key3, person_ids)
 
     store = ArtifactStore(out_dir, gcs_prefix=gcs_prefix)
     grid_rows: list[dict[str, Any]] = []
@@ -187,7 +267,10 @@ def run_training_pipeline(
             if skip_existing and store.run_exists(run_id):
                 cached_m = store.load_json(run_id, "metrics.json")
                 outer_metrics_list.append(cached_m)
-                print(f"[SKIP] {run_id} already cached (PR-AUC={cached_m.get('pr_auc', float('nan')):.4f})")
+                print(
+                    f"[SKIP] {run_id} already cached (PR-AUC={cached_m.get('pr_auc', float('nan')):.4f})",
+                    flush=True,
+                )
                 continue
 
             inner_col = splits_aligned[f"inner_fold_in_outer_{outer_fold}"].to_numpy()
@@ -198,7 +281,6 @@ def run_training_pipeline(
                 rng = np.random.default_rng(seed + outer_fold)
                 y_outer_train_full = rng.permutation(y_outer_train_full)
 
-            # Inner CV joint search over (representation_params x model_hparams)
             best_score = -1.0
             best_rep: dict[str, Any] = rep_grid[0]
             best_hp: dict[str, Any] = model_grid[0]
@@ -221,7 +303,10 @@ def run_training_pipeline(
                             train_idx=in_tr_idx,
                             eval_idx=in_val_idx,
                             y_train=y_in_tr,
+                            outer_fold=outer_fold,
                             acaf_cache=acaf_cache,
+                            stage2_cache=stage2_cache,
+                            stage3_cache=stage3_cache,
                             rank_cache=rank_cache,
                             rank_cache_key_prefix=("inner", outer_fold, in_fold, permutation_check),
                             seed=seed,
@@ -260,14 +345,12 @@ def run_training_pipeline(
                         best_rep = rep_params
                         best_hp = hparams
 
-            # Refit best configuration on outer training fold (carve 15% inner cal/threshold split)
             sub_tr_rel, sub_cal_rel = _stratified_val_split(y_outer_train_full, val_frac=0.15, seed=seed + outer_fold)
             fit_idx = outer_train_idx[sub_tr_rel]
             cal_idx = outer_train_idx[sub_cal_rel]
             y_fit = y_outer_train_full[sub_tr_rel]
             y_cal = y_outer_train_full[sub_cal_rel]
 
-            # Build features on fit -> transform cal and test cleanly
             X_fit, X_cal, feat_names = _build_features_for_split(
                 stage=stage,
                 feature_mode=feature_mode,
@@ -276,7 +359,10 @@ def run_training_pipeline(
                 train_idx=fit_idx,
                 eval_idx=cal_idx,
                 y_train=y_fit,
+                outer_fold=outer_fold,
                 acaf_cache=acaf_cache,
+                stage2_cache=stage2_cache,
+                stage3_cache=stage3_cache,
                 rank_cache=rank_cache,
                 rank_cache_key_prefix=("outer_fit", outer_fold, permutation_check),
                 seed=seed,
@@ -289,7 +375,10 @@ def run_training_pipeline(
                 train_idx=fit_idx,
                 eval_idx=outer_test_idx,
                 y_train=y_fit,
+                outer_fold=outer_fold,
                 acaf_cache=acaf_cache,
+                stage2_cache=stage2_cache,
+                stage3_cache=stage3_cache,
                 rank_cache=rank_cache,
                 rank_cache_key_prefix=("outer_fit", outer_fold, permutation_check),
                 seed=seed,
@@ -309,8 +398,6 @@ def run_training_pipeline(
                 from hedspace.models import predict_mlp
 
                 raw_test_probs = predict_mlp(model_obj, X_test)
-            elif model_name == "xgboost":
-                raw_test_probs = model_obj.predict_proba(X_test)[:, 1]
             else:
                 raw_test_probs = model_obj.predict_proba(X_test)[:, 1]
 
@@ -324,7 +411,6 @@ def run_training_pipeline(
             fold_m["outer_fold"] = outer_fold
             fold_m["best_inner_pr_auc"] = best_score
 
-            # Sensitivity subsets (largest ancestry group & matched cohort)
             if "ancestry_pred" in manifest_df.columns:
                 test_anc = manifest_df.iloc[outer_test_idx]["ancestry_pred"].astype(str).to_numpy()
                 largest_anc = manifest_df["ancestry_pred"].astype(str).value_counts().idxmax()
@@ -342,7 +428,6 @@ def run_training_pipeline(
                     fold_m["matched_pr_auc"] = mm["pr_auc"]
                     fold_m["matched_roc_auc"] = mm["roc_auc"]
 
-            # Save run artifacts locally and optionally to GCS
             full_cfg = {**run_identity, "best_rep_params": best_rep, "best_model_hparams": best_hp}
             store.save_json(run_id, "config.json", full_cfg)
             store.save_json(run_id, "metrics.json", fold_m)
@@ -369,7 +454,8 @@ def run_training_pipeline(
             outer_metrics_list.append(fold_m)
             print(
                 f"[DONE] {run_id}: PR-AUC={fold_m['pr_auc']:.4f}, "
-                f"ROC-AUC={fold_m['roc_auc']:.4f}, F1={fold_m['f1']:.4f}"
+                f"ROC-AUC={fold_m['roc_auc']:.4f}, F1={fold_m['f1']:.4f}",
+                flush=True,
             )
 
         all_summaries[model_name] = summarize_outer_folds(outer_metrics_list)
@@ -383,13 +469,15 @@ def run_training_pipeline(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=int, required=True, choices=[0, 1])
+    parser.add_argument("--stage", type=int, required=True, choices=[0, 1, 2, 3])
     parser.add_argument("--feature-mode", default="plus_stage0", choices=["standalone", "plus_stage0"])
     parser.add_argument("--model", default="all", choices=[*ALL_MODELS, "all"])
     parser.add_argument("--grid-preset", default="coarse", choices=["smoke", "coarse", "full"])
     parser.add_argument("--manifest", default="data/manifest_natural_prevalence.parquet")
     parser.add_argument("--splits", default="data/cv_splits_v1.parquet")
     parser.add_argument("--acaf-dir", default="data/stage1_acaf")
+    parser.add_argument("--stage2-dir", default="data/exome_matrices/stage2")
+    parser.add_argument("--stage3-dir", default="data/exome_matrices/stage3")
     parser.add_argument("--matched-manifest", default="data/manifest_matched.parquet")
     parser.add_argument("--out-dir", default="outputs")
     parser.add_argument("--gcs-prefix", default=None)
@@ -412,6 +500,8 @@ def main(argv: list[str] | None = None) -> None:
         manifest_path=args.manifest,
         splits_path=args.splits,
         acaf_dir=args.acaf_dir,
+        stage2_dir=args.stage2_dir,
+        stage3_dir=args.stage3_dir,
         matched_manifest_path=args.matched_manifest,
         out_dir=args.out_dir,
         gcs_prefix=args.gcs_prefix,

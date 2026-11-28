@@ -81,12 +81,26 @@ def export_paper_results(
     comp_rows: list[dict[str, Any]] = []
     stage0_baselines: dict[str, tuple[float, float]] = {}
 
+    metric_cols = (
+        "pr_auc",
+        "roc_auc",
+        "brier",
+        "ece",
+        "f1",
+        "precision",
+        "recall",
+        "largest_ancestry_pr_auc",
+        "largest_ancestry_roc_auc",
+        "matched_pr_auc",
+        "matched_roc_auc",
+    )
+
     for key, m_list in sorted(grouped_metrics.items()):
         stage, fmode, model_name, perm = key
         summ = summarize_outer_folds(m_list)
         min_fold_pos = min(int(m["n_pos"]) for m in m_list)
         min_fold_n = min(int(m["n_samples"]) for m in m_list)
-        row = {
+        row: dict[str, Any] = {
             "stage": stage,
             "feature_mode": fmode,
             "model": model_name,
@@ -95,7 +109,7 @@ def export_paper_results(
             "min_fold_n_pos": min_fold_pos,
             "min_fold_n_total": min_fold_n,
         }
-        for metric_name in ("pr_auc", "roc_auc", "brier", "ece", "f1", "precision", "recall"):
+        for metric_name in metric_cols:
             if metric_name in summ:
                 row[f"{metric_name}_mean"] = summ[metric_name]["mean"]
                 row[f"{metric_name}_ci95_low"] = summ[metric_name]["ci95_low"]
@@ -131,7 +145,7 @@ def export_paper_results(
 
     exported: dict[str, Path] = {"stage_model_comparison": comp_csv}
 
-    # 2. Grid-search summary table + sensitivity plot
+    # 2. Grid-search summary table + per-stage representation sensitivity plots
     grid_parquet = out_root / "grid_search_results.parquet"
     if grid_parquet.exists():
         grid_df = pd.read_parquet(grid_parquet)
@@ -157,24 +171,39 @@ def export_paper_results(
         gs_summary.to_csv(gs_csv, index=False)
         exported["grid_search_summary"] = gs_csv
 
-        if "rep_n_variants" in gs_summary.columns:
-            s1_sub = gs_summary[(gs_summary["stage"] == 1) & (~gs_summary["permutation_check"])].copy()
-            if not s1_sub.empty:
-                s1_sub["n_variants_num"] = pd.to_numeric(s1_sub["rep_n_variants"], errors="coerce")
-                fig, ax = plt.subplots(figsize=(7, 4))
-                for mname, grp in s1_sub.groupby("model"):
-                    agg = grp.groupby("n_variants_num")["inner_pr_auc_mean"].max().sort_index()
+        for stage_id, rep_col, fname, xlabel, title, log_x in (
+            (1, "rep_n_variants", "stage1_n_variants_sensitivity.png", "Fold-Screened Variants (Stage 1)", "Stage 1 Sensitivity to Variant Count", True),
+            (2, "rep_top_k_genes", "stage2_top_k_genes_sensitivity.png", "Top-K Genes (Stage 2)", "Stage 2 Sensitivity to Gene Count", False),
+            (3, "rep_max_af", "stage3_max_af_sensitivity.png", "Max Allele Frequency Cutoff (Stage 3)", "Stage 3 Sensitivity to Rare-Variant AF Cutoff", True),
+        ):
+            if rep_col not in gs_summary.columns:
+                continue
+            sub = gs_summary[(gs_summary["stage"] == stage_id) & (~gs_summary["permutation_check"])].copy()
+            if sub.empty:
+                continue
+            sub["_x"] = sub[rep_col].astype(str)
+            fig, ax = plt.subplots(figsize=(7, 4))
+            for mname, grp in sub.groupby("model"):
+                if log_x:
+                    grp = grp.assign(_xnum=pd.to_numeric(grp["_x"], errors="coerce")).dropna(subset=["_xnum"])
+                    if grp.empty:
+                        continue
+                    agg = grp.groupby("_xnum")["inner_pr_auc_mean"].max().sort_index()
                     ax.plot(agg.index, agg.values, marker="o", label=str(mname))
+                else:
+                    agg = grp.groupby("_x")["inner_pr_auc_mean"].max()
+                    ax.plot(range(len(agg)), agg.values, marker="o", label=str(mname))
+                    ax.set_xticks(range(len(agg)))
+                    ax.set_xticklabels(agg.index)
+            if log_x:
                 ax.set_xscale("log")
-                ax.set_xlabel("Number of Fold-Screened Variants (Stage 1)")
-                ax.set_ylabel("Best Inner-CV PR-AUC")
-                ax.set_title("Stage 1 Sensitivity to Variant Count")
-                ax.legend()
-                fig.tight_layout()
-                sens_fig = figs_dir / "stage1_n_variants_sensitivity.png"
-                fig.savefig(sens_fig, dpi=200)
-                plt.close(fig)
-                exported["stage1_n_variants_sensitivity"] = sens_fig
+            ax.set(xlabel=xlabel, ylabel="Best Inner-CV PR-AUC", title=title)
+            ax.legend()
+            fig.tight_layout()
+            out_fig = figs_dir / fname
+            fig.savefig(out_fig, dpi=200)
+            plt.close(fig)
+            exported[fname.replace(".png", "")] = out_fig
 
     # 3. Top feature importance summary (aggregate importance only — no carrier counts)
     imp_rows: list[pd.DataFrame] = []

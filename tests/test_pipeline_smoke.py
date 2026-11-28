@@ -1,4 +1,4 @@
-"""End-to-end synthetic smoke test for Stage 0, Stage 1, caching, and paper export."""
+"""End-to-end synthetic smoke test for Stages 0–3, fold masking, caching, and paper export."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ HAS_ML_DEPS = all(
 
 @unittest.skipUnless(HAS_ML_DEPS, "Requires pandas, pyarrow, sklearn, xgboost, torch, matplotlib")
 class TestPipelineSmoke(unittest.TestCase):
-    def test_stage0_stage1_cache_and_export(self) -> None:
+    def test_stages0_to_3_cache_and_export(self) -> None:
         import pandas as pd
 
         import export_paper_results as epr
@@ -54,7 +54,7 @@ class TestPipelineSmoke(unittest.TestCase):
             data[f"pc_{i}"] = rng.normal(0.0, 1.0, size=n_total) + (0.25 * y if i == 1 else 0.0)
         manifest = pd.DataFrame(data)
 
-        # Synthetic ACAF dosages (120 variants, first 3 carry modest signal)
+        # Stage 1 synthetic ACAF dosages (120 variants, first 3 carry modest signal)
         n_vars = 120
         X_dense = rng.choice([0.0, 1.0, 2.0], size=(n_total, n_vars), p=[0.75, 0.22, 0.03]).astype(np.float32)
         for col in range(3):
@@ -62,13 +62,24 @@ class TestPipelineSmoke(unittest.TestCase):
             X_dense[:n_cases, col] = np.where(flip, 1.0, X_dense[:n_cases, col])
         X_csr = sparse.csr_matrix(X_dense)
 
+        # Stage 2 & 3 synthetic gene matrices (60 genes)
+        n_genes = 60
+        genes = [f"GENE{g:03d}" for g in range(n_genes)]
+        X_g_all = sparse.csr_matrix(rng.poisson(0.4, size=(n_total, n_genes)).astype(np.float32))
+        X_g_nonsyn = sparse.csr_matrix(rng.binomial(1, 0.15, size=(n_total, n_genes)).astype(np.float32))
+        X_plof = sparse.csr_matrix(rng.binomial(1, 0.03, size=(n_total, n_genes)).astype(np.float32))
+        X_mis = sparse.csr_matrix(rng.binomial(1, 0.06, size=(n_total, n_genes)).astype(np.float32))
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data_dir = root / "data"
             acaf_dir = data_dir / "stage1_acaf"
+            s2_dir = data_dir / "exome_matrices" / "stage2"
+            s3_dir = data_dir / "exome_matrices" / "stage3"
             out_dir = root / "outputs"
             res_dir = root / "results"
-            acaf_dir.mkdir(parents=True, exist_ok=True)
+            for d in (acaf_dir, s2_dir, s3_dir):
+                d.mkdir(parents=True, exist_ok=True)
 
             manifest_path = data_dir / "manifest_natural_prevalence.parquet"
             splits_path = data_dir / "cv_splits_v1.parquet"
@@ -88,6 +99,24 @@ class TestPipelineSmoke(unittest.TestCase):
                 }
             ).to_parquet(acaf_dir / "acaf_variants_r2_0p1.parquet", index=False)
 
+            # Outer-fold candidate masks (simulating Hail fold-internal screening)
+            cand_rows = [
+                {"outer_fold": f, "rank": r, "var_col_idx": r, "train_abs_z": float(n_vars - r)}
+                for f in range(5)
+                for r in range(110)
+            ]
+            pd.DataFrame(cand_rows).to_parquet(acaf_dir / "acaf_fold_candidates_r2_0p1.parquet", index=False)
+
+            # Stage 2 & 3 synthetic files
+            pd.DataFrame({"gene": genes}).to_parquet(s2_dir / "stage2_genes.parquet", index=False)
+            pd.DataFrame({"gene": genes}).to_parquet(s3_dir / "stage3_genes.parquet", index=False)
+            manifest[["person_id", "label"]].to_parquet(s2_dir / "stage2_samples.parquet", index=False)
+            manifest[["person_id", "label"]].to_parquet(s3_dir / "stage3_samples.parquet", index=False)
+            sparse.save_npz(s2_dir / "stage2_all_coding_dosage_sum.npz", X_g_all)
+            sparse.save_npz(s2_dir / "stage2_nonsynonymous_plus_lof_binary_carrier.npz", X_g_nonsyn)
+            sparse.save_npz(s3_dir / "stage3_plof_af_0p01_unweighted_count.npz", X_plof)
+            sparse.save_npz(s3_dir / "stage3_missense_revel_0p7_af_0p01_unweighted_count.npz", X_mis)
+
             models = ["logistic_regression", "random_forest", "xgboost", "mlp"]
             s0 = te.run_training_pipeline(
                 stage=0,
@@ -96,14 +125,11 @@ class TestPipelineSmoke(unittest.TestCase):
                 grid_preset="smoke",
                 manifest_path=manifest_path,
                 splits_path=splits_path,
-                acaf_dir=None,
-                matched_manifest_path=None,
                 out_dir=out_dir,
                 skip_existing=True,
             )
             self.assertEqual(set(s0.keys()), set(models))
 
-            # Second call with skip_existing=True should hit cache cleanly
             s0_cached = te.run_training_pipeline(
                 stage=0,
                 feature_mode="standalone",
@@ -111,8 +137,6 @@ class TestPipelineSmoke(unittest.TestCase):
                 grid_preset="smoke",
                 manifest_path=manifest_path,
                 splits_path=splits_path,
-                acaf_dir=None,
-                matched_manifest_path=None,
                 out_dir=out_dir,
                 skip_existing=True,
             )
@@ -129,13 +153,37 @@ class TestPipelineSmoke(unittest.TestCase):
                 manifest_path=manifest_path,
                 splits_path=splits_path,
                 acaf_dir=acaf_dir,
-                matched_manifest_path=None,
                 out_dir=out_dir,
                 skip_existing=True,
             )
             self.assertEqual(set(s1.keys()), set(models))
 
-            # Permutation sanity check on Stage 1 LR
+            s2 = te.run_training_pipeline(
+                stage=2,
+                feature_mode="plus_stage0",
+                model_names=["logistic_regression", "xgboost"],
+                grid_preset="smoke",
+                manifest_path=manifest_path,
+                splits_path=splits_path,
+                stage2_dir=s2_dir,
+                out_dir=out_dir,
+                skip_existing=True,
+            )
+            self.assertEqual(set(s2.keys()), {"logistic_regression", "xgboost"})
+
+            s3 = te.run_training_pipeline(
+                stage=3,
+                feature_mode="plus_stage0",
+                model_names=["logistic_regression", "xgboost"],
+                grid_preset="smoke",
+                manifest_path=manifest_path,
+                splits_path=splits_path,
+                stage3_dir=s3_dir,
+                out_dir=out_dir,
+                skip_existing=True,
+            )
+            self.assertEqual(set(s3.keys()), {"logistic_regression", "xgboost"})
+
             s1_perm = te.run_training_pipeline(
                 stage=1,
                 feature_mode="plus_stage0",
@@ -144,7 +192,6 @@ class TestPipelineSmoke(unittest.TestCase):
                 manifest_path=manifest_path,
                 splits_path=splits_path,
                 acaf_dir=acaf_dir,
-                matched_manifest_path=None,
                 out_dir=out_dir,
                 skip_existing=True,
                 permutation_check=True,
@@ -155,6 +202,7 @@ class TestPipelineSmoke(unittest.TestCase):
             self.assertIn("stage_model_comparison", exported)
             self.assertTrue(exported["stage_model_comparison"].exists())
             self.assertTrue(exported["pr_roc_curves"].exists())
+            self.assertIn("stage1_n_variants_sensitivity", exported)
 
 
 if __name__ == "__main__":

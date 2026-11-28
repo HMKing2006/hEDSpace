@@ -1,4 +1,4 @@
-"""Representation and model hyperparameter grids for Stage 0 and Stage 1."""
+"""Representation and model hyperparameter grids across Stages 0–3."""
 
 from __future__ import annotations
 
@@ -14,8 +14,23 @@ def _cartesian(space: dict[str, list[Any]]) -> list[dict[str, Any]]:
     return [dict(zip(keys, combo)) for combo in itertools.product(*vals)]
 
 
+def _dedup_stage3_configs(configs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse redundant missense_threshold variants when functional_mask == 'plof_only'."""
+    seen: set[tuple[Any, ...]] = set()
+    out: list[dict[str, Any]] = []
+    for cfg in configs:
+        norm = dict(cfg)
+        if norm.get("functional_mask") == "plof_only":
+            norm["missense_threshold"] = "none"
+        key = tuple(sorted(norm.items()))
+        if key not in seen:
+            seen.add(key)
+            out.append(norm)
+    return out
+
+
 def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str, Any]]:
-    """Return list of representation parameter dicts for Stage 0 or Stage 1."""
+    """Return list of representation parameter dicts for Stage 0, 1, 2, or 3."""
     if stage == 0:
         if preset == "smoke":
             return [{"n_pcs": 10, "include_ehr_utilization": True}]
@@ -65,7 +80,93 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
             )
         raise ValueError(f"Unknown grid preset: {preset!r}")
 
-    raise ValueError(f"Stage {stage} grid is not yet implemented (supported: 0, 1).")
+    if stage == 2:
+        if preset == "smoke":
+            return [
+                {
+                    "consequence_scope": "all_coding",
+                    "aggregation": "dosage_sum",
+                    "top_k_genes": 500,
+                    "transform": "log1p",
+                },
+                {
+                    "consequence_scope": "nonsynonymous_plus_lof",
+                    "aggregation": "binary_carrier",
+                    "top_k_genes": 500,
+                    "transform": "raw",
+                },
+            ]
+        if preset == "coarse":
+            return _cartesian(
+                {
+                    "consequence_scope": ["all_coding", "nonsynonymous_plus_lof"],
+                    "aggregation": ["dosage_sum", "binary_carrier"],
+                    "top_k_genes": [500, 2000, "all"],
+                    "transform": ["raw", "log1p"],
+                }
+            )
+        if preset == "full":
+            return _cartesian(
+                {
+                    "consequence_scope": ["all_coding", "nonsynonymous_plus_lof"],
+                    "aggregation": ["dosage_sum", "variant_count", "binary_carrier"],
+                    "top_k_genes": [500, 2000, 5000, "all"],
+                    "transform": ["raw", "log1p"],
+                }
+            )
+        raise ValueError(f"Unknown grid preset: {preset!r}")
+
+    if stage == 3:
+        if preset == "smoke":
+            return [
+                {
+                    "max_af": 0.01,
+                    "functional_mask": "plof_only",
+                    "missense_threshold": "none",
+                    "weighting": "unweighted_count",
+                    "top_k_genes": "all",
+                },
+                {
+                    "max_af": 0.01,
+                    "functional_mask": "plof_plus_damaging_missense",
+                    "missense_threshold": "revel_0p7",
+                    "weighting": "unweighted_count",
+                    "top_k_genes": 500,
+                },
+            ]
+        if preset == "coarse":
+            raw = _cartesian(
+                {
+                    "max_af": [0.01, 0.001, 0.0001],
+                    "functional_mask": [
+                        "plof_only",
+                        "plof_plus_damaging_missense",
+                        "separate_plof_and_missense_cols",
+                    ],
+                    "missense_threshold": ["revel_0p7", "revel_0p5"],
+                    "weighting": ["unweighted_count", "inverse_af_weighted"],
+                    "top_k_genes": [500, 2000, "all"],
+                }
+            )
+            return _dedup_stage3_configs(raw)
+        if preset == "full":
+            raw = _cartesian(
+                {
+                    "max_af": [0.01, 0.001, 0.0001],
+                    "functional_mask": [
+                        "plof_only",
+                        "plof_plus_damaging_missense",
+                        "separate_plof_and_missense_cols",
+                    ],
+                    "missense_threshold": ["revel_0p5", "revel_0p7", "alphamissense_or_cadd20"],
+                    "weighting": ["unweighted_count", "inverse_af_weighted", "pathogenicity_weighted"],
+                    "top_k_genes": [500, 2000, "all"],
+                }
+            )
+            return _dedup_stage3_configs(raw)
+        raise ValueError(f"Unknown grid preset: {preset!r}")
+
+    raise ValueError(f"Unsupported stage={stage!r} (expected 0, 1, 2, or 3).")
 
 
 def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, Any]]:
@@ -74,25 +175,15 @@ def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, An
         if preset == "smoke":
             return [{"penalty": "l2", "C": 0.1, "l1_ratio": None, "class_weight": "balanced"}]
         if preset == "coarse":
-            grid = _cartesian(
-                {
-                    "penalty": ["l2", "l1"],
-                    "C": [1e-3, 1e-2, 1e-1, 1.0],
-                    "l1_ratio": [None],
-                    "class_weight": [None, "balanced"],
-                }
-            )
-            grid.extend(
-                _cartesian(
-                    {
-                        "penalty": ["elasticnet"],
-                        "C": [1e-2, 1e-1, 1.0],
-                        "l1_ratio": [0.5],
-                        "class_weight": ["balanced"],
-                    }
-                )
-            )
-            return grid
+            return [
+                {"penalty": "l2", "C": 0.01, "l1_ratio": None, "class_weight": "balanced"},
+                {"penalty": "l2", "C": 0.1, "l1_ratio": None, "class_weight": "balanced"},
+                {"penalty": "l2", "C": 1.0, "l1_ratio": None, "class_weight": "balanced"},
+                {"penalty": "l2", "C": 0.1, "l1_ratio": None, "class_weight": None},
+                {"penalty": "l1", "C": 0.01, "l1_ratio": None, "class_weight": "balanced"},
+                {"penalty": "l1", "C": 0.1, "l1_ratio": None, "class_weight": "balanced"},
+                {"penalty": "elasticnet", "C": 0.1, "l1_ratio": 0.5, "class_weight": "balanced"},
+            ]
         if preset == "full":
             grid = _cartesian(
                 {
@@ -128,10 +219,10 @@ def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, An
         if preset == "coarse":
             return _cartesian(
                 {
-                    "n_estimators": [200],
+                    "n_estimators": [100],
                     "max_depth": [6, 12, None],
-                    "min_samples_leaf": [5, 20],
-                    "max_features": ["sqrt", 0.2],
+                    "min_samples_leaf": [20],
+                    "max_features": ["sqrt"],
                     "class_weight": [None, "balanced_subsample"],
                 }
             )
@@ -162,26 +253,19 @@ def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, An
                 }
             ]
         if preset == "coarse":
-            reg_pairs = [(1.0, 0.0), (10.0, 1.0)]
-            base = _cartesian(
+            return _cartesian(
                 {
                     "max_depth": [3, 5],
-                    "learning_rate": [0.05, 0.1],
-                    "min_child_weight": [5, 20],
+                    "learning_rate": [0.05],
+                    "min_child_weight": [10],
                     "subsample": [0.8],
-                    "colsample_bytree": [0.3, 0.6],
-                    "scale_pos_weight_mode": ["none", "sqrt", "balanced"],
-                    "n_estimators": [1000],
+                    "colsample_bytree": [0.5],
+                    "reg_lambda": [1.0, 10.0],
+                    "reg_alpha": [0.0],
+                    "scale_pos_weight_mode": ["none", "sqrt"],
+                    "n_estimators": [400],
                 }
             )
-            out: list[dict[str, Any]] = []
-            for row in base:
-                for lam, alp in reg_pairs:
-                    item = dict(row)
-                    item["reg_lambda"] = lam
-                    item["reg_alpha"] = alp
-                    out.append(item)
-            return out
         if preset == "full":
             reg_pairs = [(1.0, 0.0), (10.0, 1.0), (50.0, 5.0)]
             base = _cartesian(
@@ -218,15 +302,16 @@ def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, An
                 }
             ]
         if preset == "coarse":
+            # Narrowed fast MLP grid (4 configs); expand to 'full' later if promising
             return _cartesian(
                 {
                     "hidden_dims": [(64,), (128, 64)],
-                    "dropout": [0.3, 0.5],
-                    "weight_decay": [1e-4, 1e-3],
-                    "learning_rate": [3e-4, 1e-3],
-                    "pos_weight_mode": ["none", "sqrt", "balanced"],
-                    "batch_size": [1024],
-                    "max_epochs": [40],
+                    "dropout": [0.3],
+                    "weight_decay": [1e-3],
+                    "learning_rate": [1e-3],
+                    "pos_weight_mode": ["sqrt", "balanced"],
+                    "batch_size": [2048],
+                    "max_epochs": [20],
                 }
             )
         if preset == "full":

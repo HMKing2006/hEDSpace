@@ -175,6 +175,7 @@ def fit_and_predict(
     y_tr = np.asarray(y_train, dtype=np.int64)
 
     if model_name == "logistic_regression":
+        import warnings
         from sklearn.linear_model import LogisticRegression
 
         penalty = hparams.get("penalty", "l2")
@@ -190,8 +191,10 @@ def fit_and_predict(
         }
         if penalty == "elasticnet":
             kwargs["l1_ratio"] = float(hparams.get("l1_ratio", 0.5))
-        clf = LogisticRegression(**kwargs)
-        clf.fit(X_tr, y_tr)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            clf = LogisticRegression(**kwargs)
+            clf.fit(X_tr, y_tr)
         probs = clf.predict_proba(X_ev)[:, 1]
         imp = np.abs(clf.coef_.ravel())
         return clf, probs, imp
@@ -217,7 +220,7 @@ def fit_and_predict(
         from xgboost import XGBClassifier
 
         spw = _resolve_pos_weight(y_tr, str(hparams.get("scale_pos_weight_mode", "sqrt")))
-        early_stop = 50 if (X_va is not None and y_val is not None) else None
+        early_stop = 30 if (X_va is not None and y_val is not None) else None
         clf = XGBClassifier(
             n_estimators=int(hparams.get("n_estimators", 500)),
             max_depth=int(hparams.get("max_depth", 4)),
