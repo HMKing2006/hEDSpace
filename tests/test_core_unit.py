@@ -19,7 +19,14 @@ for p in (SRC_DIR, SCRIPTS_DIR):
 
 import build_cohort_manifest as bcm
 import extract_exome_matrices as eem
+import extract_exome_pgen as eep
 from hedspace.cache import ArtifactStore, make_run_id
+from hedspace.pgen_io import (
+    build_psam_alignment,
+    dense_vector_fold_abs_z,
+    ols_tstat_to_trend_abs_z,
+    parse_pvar_minimal,
+)
 from hedspace.compliance import (
     AoUComplianceError,
     check_dataframe_aou_compliance,
@@ -204,6 +211,56 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
             "QUALIFY ROW_NUMBER()",
         ):
             self.assertIn(token, sql)
+
+    def test_coding_vat_sql_and_pgen_helpers(self) -> None:
+        sql = eep.build_coding_vat_export_sql(
+            "wb-silky-artichoke-2408.variant_annotation_table_CDRv9.v9_vat_bigquery",
+            "gs://bucket/vat_coding_*.parquet",
+        )
+        for token in ("missense_variant", "synonymous_variant", "lof_hc = 1", "splice_ai_max >= 0.2"):
+            self.assertIn(token, sql)
+
+        # Quantitative {1.0, 2.5} OLS |t| rank & converted |z| must match sparse_trend_zscores
+        rng = np.random.default_rng(123)
+        X = rng.choice([0.0, 1.0, 2.0], size=(300, 10), p=[0.7, 0.25, 0.05])
+        y = rng.choice([0, 1], size=300, p=[0.85, 0.15])
+        y_q = np.where(y == 1, 2.5, 1.0)
+        z_sparse = np.abs(sparse_trend_zscores(sparse.csr_matrix(X), y))
+        t_stats = []
+        n = float(len(y))
+        for j in range(X.shape[1]):
+            r = np.corrcoef(X[:, j], y_q)[0, 1]
+            t_stats.append(np.sqrt(n - 2.0) * r / np.sqrt(max(1.0 - r * r, 1e-12)))
+        z_conv = ols_tstat_to_trend_abs_z(np.array(t_stats), np.full(10, n))
+        np.testing.assert_allclose(z_conv, z_sparse, rtol=1e-8, atol=1e-8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            psam = tmp_dir / "test.psam"
+            psam.write_text("#IID\tSEX\nS2\t2\nS0\t1\nS1\t2\n")
+            align = build_psam_alignment(psam, ["S1", "S2", "S0"])
+            # PgenReader returns sorted psam indices [0 (S2), 1 (S0), 2 (S1)]
+            # Reordered by order_by_psam -> manifest order ["S1", "S2", "S0"]
+            fake_read = np.array([20, 10, 30])
+            reordered = np.empty_like(fake_read)
+            reordered[align.order_by_psam] = fake_read
+            np.testing.assert_array_equal(reordered, np.array([30, 20, 10]))
+
+            pvar = tmp_dir / "test.pvar"
+            pvar.write_text("##header\n#CHROM\tPOS\tID\tREF\tALT\tFILTER\n1\t100\t.\tA\tG\tPASS\n")
+            rows, unique_ok = parse_pvar_minimal(pvar)
+            self.assertFalse(unique_ok)
+            self.assertEqual(rows[0]["contig"], "chr1")
+
+        # Dense per-fold trend |z| matches sparse_trend_zscores on training subset
+        folds = np.arange(300) % 5
+        tr = folds != 2
+        fold_n = np.array([(folds != f).sum() for f in range(5)], dtype=np.float64)
+        fold_ym = np.array([y[folds != f].mean() for f in range(5)], dtype=np.float64)
+        fold_ssy = fold_n * fold_ym * (1.0 - fold_ym)
+        z_dense_fold = dense_vector_fold_abs_z(X[:, 0], y, folds, 5, fold_n, fold_ym, fold_ssy)
+        z_ref = abs(sparse_trend_zscores(sparse.csr_matrix(X[tr, 0:1]), y[tr])[0])
+        self.assertAlmostEqual(z_dense_fold[2], z_ref, places=8)
 
 
 if __name__ == "__main__":
