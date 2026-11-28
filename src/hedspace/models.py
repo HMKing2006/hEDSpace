@@ -81,7 +81,7 @@ def _train_mlp(
     pos_idx = np.where(y_tr == 1)[0]
     neg_idx = np.where(y_tr == 0)[0]
     n_samples = X_tr.shape[0]
-    steps_per_epoch = min(max(1, math.ceil(n_samples / batch_size)), 120)
+    steps_per_epoch = min(max(1, math.ceil(n_samples / batch_size)), 80)
 
     best_score = -1.0
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -194,28 +194,20 @@ def fit_and_predict(
                     tol=1e-3,
                     random_state=seed,
                 )
-            elif penalty == "l1":
-                clf = LogisticRegression(
-                    penalty="l1",
-                    C=C,
-                    class_weight=class_weight,
-                    solver="liblinear",
-                    max_iter=200,
-                    tol=1e-3,
-                    random_state=seed,
-                )
-            elif penalty == "elasticnet":
+            elif penalty in ("l1", "elasticnet"):
                 alpha = 1.0 / max(1.0, C * max(1, X_tr.shape[0]))
-                clf = SGDClassifier(
-                    loss="log_loss",
-                    penalty="elasticnet",
-                    alpha=alpha,
-                    l1_ratio=float(hparams.get("l1_ratio", 0.5)),
-                    class_weight=class_weight,
-                    max_iter=50,
-                    tol=1e-3,
-                    random_state=seed,
-                )
+                sgd_kwargs: dict[str, Any] = {
+                    "loss": "log_loss",
+                    "penalty": penalty,
+                    "alpha": alpha,
+                    "class_weight": class_weight,
+                    "max_iter": 30,
+                    "tol": 1e-3,
+                    "random_state": seed,
+                }
+                if penalty == "elasticnet":
+                    sgd_kwargs["l1_ratio"] = float(hparams.get("l1_ratio", 0.5))
+                clf = SGDClassifier(**sgd_kwargs)
             else:
                 raise ValueError(f"Unsupported logistic_regression penalty: {penalty!r}")
             clf.fit(X_tr, y_tr)

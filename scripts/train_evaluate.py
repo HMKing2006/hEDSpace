@@ -183,10 +183,19 @@ def run_training_pipeline(
     calibrate_method: str = "platt",
     skip_existing: bool = True,
     permutation_check: bool = False,
+    search_mode: str = "auto",
+    inner_folds: int | None = None,
     seed: int = 20261128,
 ) -> dict[str, Any]:
     """Execute nested CV grid search across outer folds and persist resumable artifacts."""
     import pandas as pd
+
+    eff_search_mode = ("factorized" if grid_preset == "coarse" else "cartesian") if search_mode == "auto" else search_mode
+    eff_inner_folds = (1 if grid_preset == "coarse" else 3) if inner_folds is None else int(inner_folds)
+    if eff_search_mode not in ("factorized", "cartesian"):
+        raise ValueError(f"Unsupported search_mode: {eff_search_mode!r}")
+    if eff_inner_folds < 1:
+        raise ValueError(f"inner_folds must be >= 1, got {eff_inner_folds}")
 
     manifest_df = pd.read_parquet(manifest_path)
     manifest_df["person_id"] = manifest_df["person_id"].astype(str)
@@ -258,6 +267,8 @@ def run_training_pipeline(
                 "model": model_name,
                 "outer_fold": outer_fold,
                 "grid_preset": grid_preset,
+                "search_mode": eff_search_mode,
+                "inner_folds": eff_inner_folds,
                 "calibrate": calibrate_method,
                 "permutation_check": permutation_check,
                 "seed": seed,
@@ -274,75 +285,96 @@ def run_training_pipeline(
                 continue
 
             inner_col = splits_aligned[f"inner_fold_in_outer_{outer_fold}"].to_numpy()
-            n_inner = int(inner_col[outer_train_idx].max()) + 1
+            avail_inner = int(inner_col[outer_train_idx].max()) + 1
+            n_in_use = min(eff_inner_folds, avail_inner)
 
             y_outer_train_full = y_all[outer_train_idx].copy()
             if permutation_check:
                 rng = np.random.default_rng(seed + outer_fold)
                 y_outer_train_full = rng.permutation(y_outer_train_full)
 
+            def _eval_inner_pair(rep_p: dict[str, Any], hp_p: dict[str, Any]) -> float:
+                inner_scores: list[float] = []
+                for in_fold in range(n_in_use):
+                    in_val_mask_rel = inner_col[outer_train_idx] == in_fold
+                    in_tr_idx = outer_train_idx[~in_val_mask_rel]
+                    in_val_idx = outer_train_idx[in_val_mask_rel]
+                    y_in_tr = y_outer_train_full[~in_val_mask_rel]
+                    y_in_val = y_outer_train_full[in_val_mask_rel]
+
+                    X_in_tr, X_in_val, _ = _build_features_for_split(
+                        stage=stage,
+                        feature_mode=feature_mode,
+                        rep_params=rep_p,
+                        manifest_df=manifest_df,
+                        train_idx=in_tr_idx,
+                        eval_idx=in_val_idx,
+                        y_train=y_in_tr,
+                        outer_fold=outer_fold,
+                        acaf_cache=acaf_cache,
+                        stage2_cache=stage2_cache,
+                        stage3_cache=stage3_cache,
+                        rank_cache=rank_cache,
+                        rank_cache_key_prefix=("inner", outer_fold, in_fold, permutation_check),
+                        seed=seed,
+                    )
+                    _, val_probs, _ = fit_and_predict(
+                        model_name=model_name,
+                        hparams=hp_p,
+                        X_train=X_in_tr,
+                        y_train=y_in_tr,
+                        X_eval=X_in_val,
+                        X_val=X_in_val,
+                        y_val=y_in_val,
+                        seed=seed + outer_fold,
+                    )
+                    m_in = compute_binary_metrics(y_in_val, val_probs)
+                    inner_scores.append(m_in["pr_auc"])
+
+                mean_inner_pr = float(np.mean(inner_scores))
+                grid_rows.append(
+                    {
+                        "run_id": run_id,
+                        "stage": stage,
+                        "feature_mode": feature_mode,
+                        "model": model_name,
+                        "outer_fold": outer_fold,
+                        "grid_preset": grid_preset,
+                        "search_mode": eff_search_mode,
+                        "inner_folds": n_in_use,
+                        "permutation_check": permutation_check,
+                        "inner_pr_auc_mean": mean_inner_pr,
+                        "inner_pr_auc_std": float(np.std(inner_scores)),
+                        **{f"rep_{k}": str(v) for k, v in rep_p.items()},
+                        **{f"hp_{k}": str(v) for k, v in hp_p.items()},
+                    }
+                )
+                return mean_inner_pr
+
             best_score = -1.0
             best_rep: dict[str, Any] = rep_grid[0]
             best_hp: dict[str, Any] = model_grid[0]
 
-            for rep_params in rep_grid:
-                for hparams in model_grid:
-                    inner_scores: list[float] = []
-                    for in_fold in range(n_inner):
-                        in_val_mask_rel = inner_col[outer_train_idx] == in_fold
-                        in_tr_idx = outer_train_idx[~in_val_mask_rel]
-                        in_val_idx = outer_train_idx[in_val_mask_rel]
-                        y_in_tr = y_outer_train_full[~in_val_mask_rel]
-                        y_in_val = y_outer_train_full[in_val_mask_rel]
-
-                        X_in_tr, X_in_val, _ = _build_features_for_split(
-                            stage=stage,
-                            feature_mode=feature_mode,
-                            rep_params=rep_params,
-                            manifest_df=manifest_df,
-                            train_idx=in_tr_idx,
-                            eval_idx=in_val_idx,
-                            y_train=y_in_tr,
-                            outer_fold=outer_fold,
-                            acaf_cache=acaf_cache,
-                            stage2_cache=stage2_cache,
-                            stage3_cache=stage3_cache,
-                            rank_cache=rank_cache,
-                            rank_cache_key_prefix=("inner", outer_fold, in_fold, permutation_check),
-                            seed=seed,
-                        )
-                        _, val_probs, _ = fit_and_predict(
-                            model_name=model_name,
-                            hparams=hparams,
-                            X_train=X_in_tr,
-                            y_train=y_in_tr,
-                            X_eval=X_in_val,
-                            X_val=X_in_val,
-                            y_val=y_in_val,
-                            seed=seed + outer_fold,
-                        )
-                        m_in = compute_binary_metrics(y_in_val, val_probs)
-                        inner_scores.append(m_in["pr_auc"])
-
-                    mean_inner_pr = float(np.mean(inner_scores))
-                    grid_rows.append(
-                        {
-                            "run_id": run_id,
-                            "stage": stage,
-                            "feature_mode": feature_mode,
-                            "model": model_name,
-                            "outer_fold": outer_fold,
-                            "grid_preset": grid_preset,
-                            "permutation_check": permutation_check,
-                            "inner_pr_auc_mean": mean_inner_pr,
-                            "inner_pr_auc_std": float(np.std(inner_scores)),
-                            **{f"rep_{k}": str(v) for k, v in rep_params.items()},
-                            **{f"hp_{k}": str(v) for k, v in hparams.items()},
-                        }
-                    )
-                    if mean_inner_pr > best_score:
-                        best_score = mean_inner_pr
+            if eff_search_mode == "cartesian":
+                for rep_params in rep_grid:
+                    for hparams in model_grid:
+                        sc = _eval_inner_pair(rep_params, hparams)
+                        if sc > best_score:
+                            best_score = sc
+                            best_rep = rep_params
+                            best_hp = hparams
+            else:
+                # Factorized search: Pass 1 selects best representation, Pass 2 tunes model hparams
+                base_hp = model_grid[0]
+                for rep_params in rep_grid:
+                    sc = _eval_inner_pair(rep_params, base_hp)
+                    if sc > best_score:
+                        best_score = sc
                         best_rep = rep_params
+                for hparams in model_grid:
+                    sc = _eval_inner_pair(best_rep, hparams)
+                    if sc > best_score:
+                        best_score = sc
                         best_hp = hparams
 
             sub_tr_rel, sub_cal_rel = _stratified_val_split(y_outer_train_full, val_frac=0.15, seed=seed + outer_fold)
@@ -484,6 +516,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--calibrate", default="platt", choices=["none", "platt", "isotonic"])
     parser.add_argument("--skip-existing", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--permutation-check", action="store_true")
+    parser.add_argument("--search-mode", default="auto", choices=["auto", "factorized", "cartesian"])
+    parser.add_argument("--inner-folds", type=int, default=None)
     parser.add_argument("--seed", type=int, default=20261128)
     return parser.parse_args(argv)
 
@@ -508,6 +542,8 @@ def main(argv: list[str] | None = None) -> None:
         calibrate_method=args.calibrate,
         skip_existing=args.skip_existing,
         permutation_check=args.permutation_check,
+        search_mode=args.search_mode,
+        inner_folds=args.inner_folds,
         seed=args.seed,
     )
     for model_name, summ in summaries.items():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -109,7 +110,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--exome-mt", help="GCS path to CDRv9 dense Exome MatrixTable")
     parser.add_argument("--vat-path", default=DEFAULT_VAT_GCS_URI, help="GCS Parquet glob, .ht, or BQ table")
     parser.add_argument("--out-dir", default="data/exome_matrices", help="Cloud-only output directory")
-    parser.add_argument("--tmp-parquet-dir", default="data/exome_tmp_parquet", help="Temp Parquet staging dir")
+    parser.add_argument("--tmp-parquet-dir", default="data/exome_tmp_parquet", help="Local temp Parquet staging dir")
+    parser.add_argument(
+        "--tmp-parquet-gcs",
+        default=f"{DEFAULT_GCS_ARTIFACTS_PREFIX}/tmp_exome_parquet",
+        help="GCS temp Parquet directory for multi-node Spark entry export",
+    )
     parser.add_argument("--interval", default=None, help="Optional GRCh38 smoke-test interval (e.g. chr22)")
     parser.add_argument("--min-call-rate", type=float, default=0.98)
     parser.add_argument("--min-gq", type=int, default=20)
@@ -278,7 +284,13 @@ def main(argv: list[str] | None = None) -> None:
     sample_ids = manifest["person_id"].tolist()
     sample_id_to_row = {sid: idx for idx, sid in enumerate(sample_ids)}
 
-    hl.init(default_reference="GRCh38")
+    hl.init(
+        default_reference="GRCh38",
+        spark_conf={
+            "spark.hadoop.fs.gs.requester.pays.mode": "AUTO",
+            "spark.hadoop.fs.gs.requester.pays.project.id": args.project,
+        },
+    )
     mt = hl.read_matrix_table(args.exome_mt)
     if args.interval:
         mt = hl.filter_intervals(mt, [hl.parse_locus_interval(args.interval, reference_genome="GRCh38")])
@@ -364,10 +376,14 @@ def main(argv: list[str] | None = None) -> None:
     nz_cond = gene_mt.s2_all_coding_dosage_sum > 0
     ent_ht = gene_mt.filter_entries(nz_cond).entries().select("gene", s=gene_mt.s, **{c: gene_mt[c] for c in value_cols})
 
+    tmp_gcs = args.tmp_parquet_gcs.rstrip("/")
+    ent_ht.to_spark().write.mode("overwrite").parquet(tmp_gcs)
+
     tmp_dir = Path(args.tmp_parquet_dir)
     if tmp_dir.exists():
         shutil.rmtree(tmp_dir)
-    ent_ht.to_spark().write.mode("overwrite").parquet(str(tmp_dir))
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["gsutil", "-m", "cp", "-r", f"{tmp_gcs}/*", str(tmp_dir)], check=True)
 
     csrs = _build_csr_dict_from_parquet(tmp_dir, sample_id_to_row, gene_to_col, len(sample_ids), len(genes), value_cols)
 
@@ -406,6 +422,7 @@ def main(argv: list[str] | None = None) -> None:
                     store.upload_file(p, f"{sub.name}/{p.name}")
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
+    subprocess.run(["gsutil", "-m", "rm", "-r", tmp_gcs], check=False)
     print(f"Exported Stage 2 & Stage 3 sparse matrices for {len(sample_ids)} samples x {len(genes)} genes.")
 
 

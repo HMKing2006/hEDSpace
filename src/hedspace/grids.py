@@ -65,7 +65,7 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                 {
                     "ld_r2": [0.1, 0.2],
                     "screening_method": ["train_fold_gwas_p"],
-                    "n_variants": [100, 500, 2000, 5000],
+                    "n_variants": [100, 500, 1000, 2000],
                     "encoding": ["additive_012", "dominant_01"],
                 }
             )
@@ -143,9 +143,9 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                         "plof_plus_damaging_missense",
                         "separate_plof_and_missense_cols",
                     ],
-                    "missense_threshold": ["revel_0p7", "revel_0p5"],
+                    "missense_threshold": ["revel_0p7"],
                     "weighting": ["unweighted_count", "inverse_af_weighted"],
-                    "top_k_genes": [500, 2000, "all"],
+                    "top_k_genes": [500, "all"],
                 }
             )
             return _dedup_stage3_configs(raw)
@@ -220,7 +220,7 @@ def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, An
             return _cartesian(
                 {
                     "n_estimators": [100],
-                    "max_depth": [6, 12, None],
+                    "max_depth": [6, 12, 20],
                     "min_samples_leaf": [20],
                     "max_features": ["sqrt"],
                     "class_weight": [None, "balanced_subsample"],

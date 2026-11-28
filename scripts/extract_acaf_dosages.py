@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,17 +19,24 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from hedspace.cache import ArtifactStore
+from hedspace.constants import DEFAULT_GCP_PROJECT, DEFAULT_GCS_ARTIFACTS_PREFIX
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", default=os.getenv("GOOGLE_CLOUD_PROJECT", DEFAULT_GCP_PROJECT))
     parser.add_argument("--manifest", required=True, help="Path to manifest_natural_prevalence.parquet")
     parser.add_argument("--splits", default=None, help="Path to cv_splits_v1.parquet for fold-internal screening")
     parser.add_argument("--acaf-mt", required=True, help="GCS path to CDRv9 dense ACAF MatrixTable")
     parser.add_argument("--out-dir", default="data/stage1_acaf", help="Cloud-only output directory")
+    parser.add_argument(
+        "--tmp-parquet-gcs",
+        default=f"{DEFAULT_GCS_ARTIFACTS_PREFIX}/tmp_acaf_parquet",
+        help="GCS temp Parquet directory for multi-node Spark entry export",
+    )
     parser.add_argument("--ld-r2", nargs="+", type=float, default=[0.1, 0.2])
     parser.add_argument("--bp-window-size", type=int, default=500_000)
-    parser.add_argument("--max-variants-per-fold", type=int, default=5000)
+    parser.add_argument("--max-variants-per-fold", type=int, default=2000)
     parser.add_argument("--interval", default=None, help="Optional GRCh38 smoke-test interval (e.g. chr22)")
     parser.add_argument("--min-call-rate", type=float, default=0.98)
     parser.add_argument("--min-hwe-p", type=float, default=1e-6)
@@ -43,10 +53,13 @@ def _export_mt_to_sparse_csr(
     n_samples: int,
     out_npz: Path,
     out_variants_parquet: Path,
+    tmp_parquet_gcs: str,
+    local_tmp_dir: Path,
     extra_row_fields: list[str] | None = None,
 ) -> tuple[int, int, Any]:
-    """Stream non-reference dosages from a Hail MatrixTable into a compact CSR matrix."""
+    """Stream non-reference dosages from Hail via GCS Parquet into a uint8 sparse CSR matrix."""
     import hail as hl
+    import pyarrow.dataset as ds
 
     mt_indexed = mt.add_row_index("var_idx")
     select_kwargs: dict[str, Any] = {
@@ -70,15 +83,40 @@ def _export_mt_to_sparse_csr(
         .entries()
         .select("var_idx", s=mt_indexed.s, dosage=mt_indexed.GT.n_alt_alleles())
     )
-    ent_df = entries.to_pandas()
-    row_indices = ent_df["s"].astype(str).map(sample_id_to_row).to_numpy(dtype=np.int32)
-    col_indices = ent_df["var_idx"].to_numpy(dtype=np.int32)
-    values = ent_df["dosage"].to_numpy(dtype=np.float32)
+    entries.to_spark().write.mode("overwrite").parquet(tmp_parquet_gcs)
 
-    X_csr = sparse.csr_matrix((values, (row_indices, col_indices)), shape=(n_samples, n_vars), dtype=np.float32)
+    if local_tmp_dir.exists():
+        shutil.rmtree(local_tmp_dir)
+    local_tmp_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["gsutil", "-m", "cp", "-r", f"{tmp_parquet_gcs.rstrip('/')}/*", str(local_tmp_dir)], check=True)
+
+    dataset = ds.dataset(str(local_tmp_dir), format="parquet")
+    row_chunks: list[np.ndarray] = []
+    col_chunks: list[np.ndarray] = []
+    val_chunks: list[np.ndarray] = []
+
+    scanner = dataset.scanner(columns=["s", "var_idx", "dosage"], batch_size=250_000)
+    for batch in scanner.to_batches():
+        s_arr = batch.column("s").to_pylist()
+        row_chunks.append(np.fromiter((sample_id_to_row[str(x)] for x in s_arr), dtype=np.int32, count=len(s_arr)))
+        col_chunks.append(batch.column("var_idx").to_numpy(zero_copy_only=False).astype(np.int32))
+        val_chunks.append(batch.column("dosage").to_numpy(zero_copy_only=False).astype(np.uint8))
+
+    if row_chunks:
+        X_csr = sparse.csr_matrix(
+            (np.concatenate(val_chunks), (np.concatenate(row_chunks), np.concatenate(col_chunks))),
+            shape=(n_samples, n_vars),
+            dtype=np.uint8,
+        )
+    else:
+        X_csr = sparse.csr_matrix((n_samples, n_vars), dtype=np.uint8)
+
     out_npz.parent.mkdir(parents=True, exist_ok=True)
     sparse.save_npz(out_npz, X_csr)
     rows_df.to_parquet(out_variants_parquet, index=False)
+
+    shutil.rmtree(local_tmp_dir, ignore_errors=True)
+    subprocess.run(["gsutil", "-m", "rm", "-r", tmp_parquet_gcs], check=False)
     return X_csr.shape[0], X_csr.shape[1], rows_df
 
 
@@ -158,7 +196,13 @@ def main(argv: list[str] | None = None) -> None:
     sample_ids = manifest["person_id"].tolist()
     sample_id_to_row = {sid: idx for idx, sid in enumerate(sample_ids)}
 
-    hl.init(default_reference="GRCh38")
+    hl.init(
+        default_reference="GRCh38",
+        spark_conf={
+            "spark.hadoop.fs.gs.requester.pays.mode": "AUTO",
+            "spark.hadoop.fs.gs.requester.pays.project.id": args.project,
+        },
+    )
     mt = hl.read_matrix_table(args.acaf_mt)
 
     if args.interval:
@@ -231,8 +275,10 @@ def main(argv: list[str] | None = None) -> None:
         r2_tag = f"{r2:g}".replace(".", "p")
         npz_path = out_dir / f"acaf_dosages_r2_{r2_tag}.npz"
         var_path = out_dir / f"acaf_variants_r2_{r2_tag}.parquet"
+        tmp_gcs = f"{args.tmp_parquet_gcs.rstrip('/')}/r2_{r2_tag}"
+        local_tmp = out_dir / f"_tmp_parquet_{r2_tag}"
         n_samp, n_var, rows_df = _export_mt_to_sparse_csr(
-            mt_export, sample_id_to_row, len(sample_ids), npz_path, var_path
+            mt_export, sample_id_to_row, len(sample_ids), npz_path, var_path, tmp_gcs, local_tmp
         )
         print(f"Exported ld_r2={r2}: shape=({n_samp}, {n_var}) -> {npz_path}")
 
