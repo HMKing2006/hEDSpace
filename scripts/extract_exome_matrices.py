@@ -107,6 +107,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--vat-bq-table", default=DEFAULT_VAT_BQ_TABLE)
     parser.add_argument("--vat-gcs-uri", default=DEFAULT_VAT_GCS_URI)
     parser.add_argument("--manifest", help="Path to manifest_natural_prevalence.parquet")
+    parser.add_argument("--splits", default=None, help="Path to cv_splits_v1.parquet for Stage 2 fold screening")
+    parser.add_argument("--max-stage2-genes-per-fold", type=int, default=2000)
     parser.add_argument("--exome-mt", help="GCS path to CDRv9 dense Exome MatrixTable")
     parser.add_argument("--vat-path", default=DEFAULT_VAT_GCS_URI, help="GCS Parquet glob, .ht, or BQ table")
     parser.add_argument("--out-dir", default="data/exome_matrices", help="Cloud-only output directory")
@@ -230,8 +232,9 @@ def _build_csr_dict_from_parquet(
     n_samples: int,
     n_genes: int,
     value_cols: list[str],
+    dtype: Any = np.float32,
 ) -> dict[str, sparse.csr_matrix]:
-    """Stream partitioned Spark Parquet entries in small batches into float32 sparse CSR matrices."""
+    """Stream partitioned Spark Parquet entries in small batches into sparse CSR matrices."""
     import pyarrow.dataset as ds
 
     dataset = ds.dataset(str(parquet_dir), format="parquet")
@@ -247,8 +250,12 @@ def _build_csr_dict_from_parquet(
         c_idx = np.fromiter((gene_to_col[str(g)] for g in g_arr), dtype=np.int32, count=len(g_arr))
 
         for col in value_cols:
-            vals = batch.column(col).to_numpy(zero_copy_only=False).astype(np.float32)
-            nz = vals != 0.0
+            raw_vals = batch.column(col).to_numpy(zero_copy_only=False)
+            if dtype == np.uint8:
+                vals = np.clip(np.rint(raw_vals), 0, 255).astype(np.uint8)
+            else:
+                vals = raw_vals.astype(dtype)
+            nz = vals != 0
             if np.any(nz):
                 acc[col][0].append(r_idx[nz])
                 acc[col][1].append(c_idx[nz])
@@ -260,11 +267,93 @@ def _build_csr_dict_from_parquet(
             r_all = np.concatenate(rs)
             c_all = np.concatenate(cs)
             v_all = np.concatenate(vs)
-            mat = sparse.csr_matrix((v_all, (r_all, c_all)), shape=(n_samples, n_genes), dtype=np.float32)
+            mat = sparse.csr_matrix((v_all, (r_all, c_all)), shape=(n_samples, n_genes), dtype=dtype)
         else:
-            mat = sparse.csr_matrix((n_samples, n_genes), dtype=np.float32)
+            mat = sparse.csr_matrix((n_samples, n_genes), dtype=dtype)
         out[col] = mat
     return out
+
+
+def _stage_and_build_csrs(
+    ent_ht: Any,
+    tmp_gcs: str,
+    tmp_dir: Path,
+    sample_id_to_row: dict[str, int],
+    gene_to_col: dict[str, int],
+    n_samples: int,
+    n_genes: int,
+    value_cols: list[str],
+    dtype: Any,
+) -> dict[str, sparse.csr_matrix]:
+    """Write Hail Table to GCS Parquet, copy locally, stream to CSR dict, and clean temp dirs."""
+    ent_ht.to_spark().write.mode("overwrite").parquet(tmp_gcs)
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["gsutil", "-m", "cp", "-r", f"{tmp_gcs}/*", str(tmp_dir)], check=True)
+    csrs = _build_csr_dict_from_parquet(
+        tmp_dir, sample_id_to_row, gene_to_col, n_samples, n_genes, value_cols, dtype=dtype
+    )
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    subprocess.run(["gsutil", "-m", "rm", "-r", tmp_gcs], check=False)
+    return csrs
+
+
+def _select_stage2_fold_genes(
+    hl: Any,
+    gene_mt: Any,
+    n_outer: int,
+    max_genes_per_fold: int,
+) -> tuple[set[str], list[dict[str, Any]]]:
+    """Compute training-only Cochran-Armitage |z| per outer fold for Stage 2 gene matrices."""
+    def _fold_z(col_name: str, fold_idx: int):
+        val = hl.float64(gene_mt[col_name])
+        stats = hl.agg.filter(
+            (gene_mt.outer_fold != fold_idx) & hl.is_defined(val),
+            hl.struct(
+                n=hl.agg.count(),
+                sum_y=hl.agg.sum(gene_mt.label),
+                sum_x=hl.agg.sum(val),
+                sum_x2=hl.agg.sum(val * val),
+                sum_xy=hl.agg.sum(val * gene_mt.label),
+            ),
+        )
+        n = hl.float64(stats.n)
+        y_mean = hl.float64(stats.sum_y) / n
+        ss_y = n * y_mean * (1.0 - y_mean)
+        cov_num = hl.float64(stats.sum_xy) - y_mean * hl.float64(stats.sum_x)
+        ss_x = hl.max(hl.float64(stats.sum_x2) - (hl.float64(stats.sum_x) ** 2) / n, 0.0)
+        denom = hl.sqrt(ss_x * ss_y)
+        return hl.if_else(denom > 1e-12, hl.abs(hl.sqrt(n) * (cov_num / denom)), 0.0)
+
+    scored_mt = gene_mt.annotate_rows(
+        s2_z_all=hl.array([_fold_z("s2_all_coding_dosage_sum", f) for f in range(n_outer)]),
+        s2_z_nonsyn=hl.array([_fold_z("s2_nonsyn_dosage_sum", f) for f in range(n_outer)]),
+    ).persist()
+
+    rows_ht = scored_mt.rows().select("s2_z_all", "s2_z_nonsyn")
+    union_genes: set[str] = set()
+    cand_records: list[dict[str, Any]] = []
+    for f in range(n_outer):
+        for scope_name, z_field in (
+            ("all_coding", "s2_z_all"),
+            ("nonsynonymous_plus_lof", "s2_z_nonsyn"),
+        ):
+            top_rows = rows_ht.annotate(z=rows_ht[z_field][f]).order_by(hl.desc("z")).take(max_genes_per_fold)
+            for rank_i, row in enumerate(top_rows):
+                g_name = str(row.gene)
+                union_genes.add(g_name)
+                cand_records.append(
+                    {
+                        "outer_fold": f,
+                        "scope": scope_name,
+                        "rank": rank_i,
+                        "gene": g_name,
+                        "train_abs_z": float(row.z),
+                    }
+                )
+    scored_mt.unpersist()
+    return union_genes, cand_records
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -281,6 +370,13 @@ def main(argv: list[str] | None = None) -> None:
 
     manifest = pd.read_parquet(args.manifest, columns=["person_id", "label"])
     manifest["person_id"] = manifest["person_id"].astype(str)
+    n_outer = 0
+    if args.splits:
+        splits_df = pd.read_parquet(args.splits, columns=["person_id", "outer_fold"])
+        splits_df["person_id"] = splits_df["person_id"].astype(str)
+        manifest = manifest.merge(splits_df, on="person_id", how="inner")
+        n_outer = int(manifest["outer_fold"].max()) + 1
+
     sample_ids = manifest["person_id"].tolist()
     sample_id_to_row = {sid: idx for idx, sid in enumerate(sample_ids)}
 
@@ -290,13 +386,17 @@ def main(argv: list[str] | None = None) -> None:
             "spark.hadoop.fs.gs.requester.pays.mode": "AUTO",
             "spark.hadoop.fs.gs.requester.pays.project.id": args.project,
         },
+        idempotent=True,
     )
     mt = hl.read_matrix_table(args.exome_mt)
     if args.interval:
         mt = hl.filter_intervals(mt, [hl.parse_locus_interval(args.interval, reference_genome="GRCh38")])
 
     labels_ht = hl.Table.from_pandas(manifest).key_by("person_id")
-    mt = mt.annotate_cols(label=labels_ht[mt.s].label)
+    mt = mt.annotate_cols(
+        label=labels_ht[mt.s].label,
+        **({"outer_fold": labels_ht[mt.s].outer_fold} if args.splits else {}),
+    )
     mt = mt.filter_cols(hl.is_defined(mt.label))
 
     # Autosome, PASS, biallelic SNP/indel, diploid + GQ/DP QC
@@ -369,50 +469,88 @@ def main(argv: list[str] | None = None) -> None:
             )
 
     gene_mt = mt.group_rows_by(gene=mt.gene).aggregate(**agg_exprs).persist()
-    genes = sorted(gene_mt.rows().select().to_pandas()["gene"].astype(str).tolist())
-    gene_to_col = {g: i for i, g in enumerate(genes)}
-
-    value_cols = list(agg_exprs.keys())
-    nz_cond = gene_mt.s2_all_coding_dosage_sum > 0
-    ent_ht = gene_mt.filter_entries(nz_cond).entries().select("gene", s=gene_mt.s, **{c: gene_mt[c] for c in value_cols})
-
+    all_genes = sorted(gene_mt.rows().select().to_pandas()["gene"].astype(str).tolist())
     tmp_gcs = args.tmp_parquet_gcs.rstrip("/")
-    ent_ht.to_spark().write.mode("overwrite").parquet(tmp_gcs)
-
     tmp_dir = Path(args.tmp_parquet_dir)
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["gsutil", "-m", "cp", "-r", f"{tmp_gcs}/*", str(tmp_dir)], check=True)
-
-    csrs = _build_csr_dict_from_parquet(tmp_dir, sample_id_to_row, gene_to_col, len(sample_ids), len(genes), value_cols)
 
     out_root = Path(args.out_dir)
     s2_dir = out_root / "stage2"
     s3_dir = out_root / "stage3"
     s2_dir.mkdir(parents=True, exist_ok=True)
     s3_dir.mkdir(parents=True, exist_ok=True)
-
-    genes_df = pd.DataFrame({"gene": genes})
-    genes_df.to_parquet(s2_dir / "stage2_genes.parquet", index=False)
-    genes_df.to_parquet(s3_dir / "stage3_genes.parquet", index=False)
     manifest[["person_id", "label"]].to_parquet(s2_dir / "stage2_samples.parquet", index=False)
     manifest[["person_id", "label"]].to_parquet(s3_dir / "stage3_samples.parquet", index=False)
 
+    # Split Stage 2 export: fold-screened genes (<= max_stage2_genes_per_fold per fold) as uint8 CSR
+    s2_cols = ["s2_all_coding_dosage_sum", "s2_nonsyn_dosage_sum"]
+    cand_records: list[dict[str, Any]] = []
+    if args.splits and n_outer > 0:
+        s2_union_genes, cand_records = _select_stage2_fold_genes(
+            hl, gene_mt, n_outer=n_outer, max_genes_per_fold=args.max_stage2_genes_per_fold
+        )
+        s2_genes = sorted(s2_union_genes)
+        gene_mt_s2 = gene_mt.filter_rows(hl.literal(s2_union_genes).contains(gene_mt.gene))
+    else:
+        s2_genes = all_genes
+        gene_mt_s2 = gene_mt
+
+    s2_gene_to_col = {g: i for i, g in enumerate(s2_genes)}
+    s2_ent_ht = (
+        gene_mt_s2.filter_entries(gene_mt_s2.s2_all_coding_dosage_sum > 0)
+        .entries()
+        .select("gene", s=gene_mt_s2.s, **{c: gene_mt_s2[c] for c in s2_cols})
+    )
+    s2_csrs = _stage_and_build_csrs(
+        s2_ent_ht,
+        tmp_gcs=f"{tmp_gcs}/stage2",
+        tmp_dir=tmp_dir / "stage2",
+        sample_id_to_row=sample_id_to_row,
+        gene_to_col=s2_gene_to_col,
+        n_samples=len(sample_ids),
+        n_genes=len(s2_genes),
+        value_cols=s2_cols,
+        dtype=np.uint8,
+    )
+    pd.DataFrame({"gene": s2_genes}).to_parquet(s2_dir / "stage2_genes.parquet", index=False)
     s2_map = {
-        "all_coding": csrs["s2_all_coding_dosage_sum"],
-        "nonsynonymous_plus_lof": csrs["s2_nonsyn_dosage_sum"],
+        "all_coding": s2_csrs["s2_all_coding_dosage_sum"],
+        "nonsynonymous_plus_lof": s2_csrs["s2_nonsyn_dosage_sum"],
     }
     for scope, mat in s2_map.items():
         sparse.save_npz(s2_dir / f"stage2_{scope}_dosage_sum.npz", mat)
-        bin_mat = (mat > 0).astype(np.float32)
+        bin_mat = (mat > 0).astype(np.uint8)
         bin_mat.eliminate_zeros()
         sparse.save_npz(s2_dir / f"stage2_{scope}_binary_carrier.npz", bin_mat)
 
-    for col, mat in csrs.items():
-        if col.startswith("s3_"):
-            fname = col.replace("s3_", "stage3_") + ".npz"
-            sparse.save_npz(s3_dir / fname, mat)
+    if cand_records:
+        for rec in cand_records:
+            rec["gene_col_idx"] = s2_gene_to_col[rec.pop("gene")]
+        pd.DataFrame(cand_records).to_parquet(s2_dir / "stage2_fold_candidates.parquet", index=False)
+
+    # Split Stage 3 export: rare-variant burdens (s3_any_rare > 0) across ALL genes as float32 CSR
+    s3_cols = [c for c in agg_exprs if c.startswith("s3_")]
+    s3_gene_to_col = {g: i for i, g in enumerate(all_genes)}
+    s3_any_rare = hl.sum([hl.float64(gene_mt[c]) for c in s3_cols]) > 0.0
+    s3_ent_ht = (
+        gene_mt.filter_entries(s3_any_rare)
+        .entries()
+        .select("gene", s=gene_mt.s, **{c: gene_mt[c] for c in s3_cols})
+    )
+    s3_csrs = _stage_and_build_csrs(
+        s3_ent_ht,
+        tmp_gcs=f"{tmp_gcs}/stage3",
+        tmp_dir=tmp_dir / "stage3",
+        sample_id_to_row=sample_id_to_row,
+        gene_to_col=s3_gene_to_col,
+        n_samples=len(sample_ids),
+        n_genes=len(all_genes),
+        value_cols=s3_cols,
+        dtype=np.float32,
+    )
+    pd.DataFrame({"gene": all_genes}).to_parquet(s3_dir / "stage3_genes.parquet", index=False)
+    for col, mat in s3_csrs.items():
+        fname = col.replace("s3_", "stage3_") + ".npz"
+        sparse.save_npz(s3_dir / fname, mat)
 
     if args.gcs_prefix:
         store = ArtifactStore(out_root, gcs_prefix=args.gcs_prefix)
@@ -421,9 +559,11 @@ def main(argv: list[str] | None = None) -> None:
                 if p.is_file():
                     store.upload_file(p, f"{sub.name}/{p.name}")
 
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-    subprocess.run(["gsutil", "-m", "rm", "-r", tmp_gcs], check=False)
-    print(f"Exported Stage 2 & Stage 3 sparse matrices for {len(sample_ids)} samples x {len(genes)} genes.")
+    gene_mt.unpersist()
+    print(
+        f"Exported Stage 2 ({len(sample_ids)} x {len(s2_genes)} genes, uint8) "
+        f"& Stage 3 ({len(sample_ids)} x {len(all_genes)} genes, float32) sparse matrices."
+    )
 
 
 if __name__ == "__main__":

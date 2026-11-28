@@ -64,6 +64,7 @@ def export_paper_results(
             cfg.get("stage"),
             cfg.get("feature_mode"),
             cfg.get("model"),
+            str(cfg.get("grid_preset", "unknown")),
             bool(cfg.get("permutation_check", False)),
         )
         grouped_metrics.setdefault(key, []).append(met)
@@ -79,7 +80,7 @@ def export_paper_results(
 
     # 1. Stage x Model comparison table
     comp_rows: list[dict[str, Any]] = []
-    stage0_baselines: dict[str, tuple[float, float]] = {}
+    stage0_baselines: dict[tuple[str, str], tuple[float, float]] = {}
 
     metric_cols = (
         "pr_auc",
@@ -96,7 +97,7 @@ def export_paper_results(
     )
 
     for key, m_list in sorted(grouped_metrics.items()):
-        stage, fmode, model_name, perm = key
+        stage, fmode, model_name, grid_preset, perm = key
         summ = summarize_outer_folds(m_list)
         min_fold_pos = min(int(m["n_pos"]) for m in m_list)
         min_fold_n = min(int(m["n_samples"]) for m in m_list)
@@ -104,6 +105,7 @@ def export_paper_results(
             "stage": stage,
             "feature_mode": fmode,
             "model": model_name,
+            "grid_preset": grid_preset,
             "permutation_check": perm,
             "n_outer_folds": len(m_list),
             "min_fold_n_pos": min_fold_pos,
@@ -115,7 +117,7 @@ def export_paper_results(
                 row[f"{metric_name}_ci95_low"] = summ[metric_name]["ci95_low"]
                 row[f"{metric_name}_ci95_high"] = summ[metric_name]["ci95_high"]
         if stage == 0 and not perm:
-            stage0_baselines[str(model_name)] = (
+            stage0_baselines[(str(model_name), str(grid_preset))] = (
                 row.get("pr_auc_mean", float("nan")),
                 row.get("roc_auc_mean", float("nan")),
             )
@@ -123,14 +125,14 @@ def export_paper_results(
 
     comp_df = pd.DataFrame(comp_rows)
     comp_df["delta_pr_auc_vs_stage0"] = [
-        (r["pr_auc_mean"] - stage0_baselines[str(r["model"])][0])
-        if (not r["permutation_check"] and str(r["model"]) in stage0_baselines)
+        (r["pr_auc_mean"] - stage0_baselines[(str(r["model"]), str(r["grid_preset"]))][0])
+        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_baselines)
         else float("nan")
         for _, r in comp_df.iterrows()
     ]
     comp_df["delta_roc_auc_vs_stage0"] = [
-        (r["roc_auc_mean"] - stage0_baselines[str(r["model"])][1])
-        if (not r["permutation_check"] and str(r["model"]) in stage0_baselines)
+        (r["roc_auc_mean"] - stage0_baselines[(str(r["model"]), str(r["grid_preset"]))][1])
+        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_baselines)
         else float("nan")
         for _, r in comp_df.iterrows()
     ]
@@ -152,7 +154,7 @@ def export_paper_results(
         group_cols = [
             c
             for c in grid_df.columns
-            if c in {"stage", "feature_mode", "model", "permutation_check"}
+            if c in {"stage", "feature_mode", "model", "grid_preset", "permutation_check"}
             or c.startswith("rep_")
             or c.startswith("hp_")
         ]
@@ -179,6 +181,8 @@ def export_paper_results(
             if rep_col not in gs_summary.columns:
                 continue
             sub = gs_summary[(gs_summary["stage"] == stage_id) & (~gs_summary["permutation_check"])].copy()
+            if "grid_preset" in sub.columns and (sub["grid_preset"] == "coarse").any():
+                sub = sub[sub["grid_preset"] == "coarse"]
             if sub.empty:
                 continue
             sub["_x"] = sub[rep_col].astype(str)
@@ -208,7 +212,7 @@ def export_paper_results(
     # 3. Top feature importance summary (aggregate importance only — no carrier counts)
     imp_rows: list[pd.DataFrame] = []
     for key, dfs in sorted(grouped_imps.items()):
-        stage, fmode, model_name, perm = key
+        stage, fmode, model_name, grid_preset, perm = key
         if perm:
             continue
         comb = pd.concat(dfs, ignore_index=True)
@@ -218,6 +222,7 @@ def export_paper_results(
             .sort_values("importance", ascending=False)
             .head(top_n_features)
         )
+        agg.insert(0, "grid_preset", str(grid_preset))
         agg.insert(0, "model", str(model_name))
         agg.insert(0, "feature_mode", str(fmode))
         agg.insert(0, "stage", stage)
@@ -231,7 +236,7 @@ def export_paper_results(
         exported["top_features_summary"] = imp_csv
 
     # 4. Mean interpolated PR & ROC curves + binned (>=20/bin) calibration curves
-    non_perm_oofs = {k: v for k, v in grouped_oofs.items() if not k[3]}
+    non_perm_oofs = {k: v for k, v in grouped_oofs.items() if not k[4]}
     if non_perm_oofs:
         fig, (ax_pr, ax_roc) = plt.subplots(1, 2, figsize=(11, 4.5))
         recall_grid = np.linspace(0.0, 1.0, 101)
@@ -240,8 +245,8 @@ def export_paper_results(
         cal_fig, cal_ax = plt.subplots(figsize=(5.5, 5))
         cal_ax.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Perfect")
 
-        for (stage, fmode, model_name, _), fold_dfs in sorted(non_perm_oofs.items()):
-            label_str = f"S{stage} ({fmode}) {model_name}"
+        for (stage, fmode, model_name, grid_preset, _), fold_dfs in sorted(non_perm_oofs.items()):
+            label_str = f"S{stage} ({fmode}, {grid_preset}) {model_name}"
             pr_interp_list: list[np.ndarray] = []
             tpr_interp_list: list[np.ndarray] = []
             all_y: list[np.ndarray] = []

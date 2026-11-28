@@ -36,6 +36,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--ld-r2", nargs="+", type=float, default=[0.1, 0.2])
     parser.add_argument("--bp-window-size", type=int, default=500_000)
+    parser.add_argument("--pre-prune-per-fold", type=int, default=15000)
+    parser.add_argument("--ld-sample-size", type=int, default=5000)
     parser.add_argument("--max-variants-per-fold", type=int, default=2000)
     parser.add_argument("--interval", default=None, help="Optional GRCh38 smoke-test interval (e.g. chr22)")
     parser.add_argument("--min-call-rate", type=float, default=0.98)
@@ -120,25 +122,20 @@ def _export_mt_to_sparse_csr(
     return X_csr.shape[0], X_csr.shape[1], rows_df
 
 
-def _annotate_and_filter_fold_candidates(
-    mt_pruned: Any,
-    n_outer: int,
-    max_variants_per_fold: int,
-) -> tuple[Any, Any]:
-    """Compute training-only Cochran-Armitage |z| per outer fold in Hail and keep union <=5k/fold."""
+def _annotate_fold_abs_z(mt_in: Any, n_outer: int) -> Any:
+    """Annotate per-outer-fold training-only Cochran-Armitage |z| array on each variant row."""
     import hail as hl
-    import pandas as pd
 
     def _fold_abs_z(fold_idx: int):
-        in_train = mt_pruned.outer_fold != fold_idx
+        in_train = mt_in.outer_fold != fold_idx
         stats = hl.agg.filter(
-            in_train & hl.is_defined(mt_pruned.GT),
+            in_train & hl.is_defined(mt_in.GT),
             hl.struct(
                 n=hl.agg.count(),
-                sum_y=hl.agg.sum(mt_pruned.label),
-                sum_x=hl.agg.sum(mt_pruned.GT.n_alt_alleles()),
-                sum_x2=hl.agg.sum(mt_pruned.GT.n_alt_alleles() ** 2),
-                sum_xy=hl.agg.sum(mt_pruned.GT.n_alt_alleles() * mt_pruned.label),
+                sum_y=hl.agg.sum(mt_in.label),
+                sum_x=hl.agg.sum(mt_in.GT.n_alt_alleles()),
+                sum_x2=hl.agg.sum(mt_in.GT.n_alt_alleles() ** 2),
+                sum_xy=hl.agg.sum(mt_in.GT.n_alt_alleles() * mt_in.label),
             ),
         )
         n = hl.float64(stats.n)
@@ -149,9 +146,16 @@ def _annotate_and_filter_fold_candidates(
         denom = hl.sqrt(ss_x * ss_y)
         return hl.if_else(denom > 1e-12, hl.abs(hl.sqrt(n) * (cov_num / denom)), 0.0)
 
-    mt_scored = mt_pruned.annotate_rows(
-        fold_abs_z=hl.array([_fold_abs_z(f) for f in range(n_outer)])
-    ).persist()
+    return mt_in.annotate_rows(fold_abs_z=hl.array([_fold_abs_z(f) for f in range(n_outer)]))
+
+
+def _select_top_per_fold(
+    mt_scored: Any,
+    n_outer: int,
+    max_variants_per_fold: int,
+) -> tuple[Any, dict[int, list[tuple[Any, float]]]]:
+    """Keep union of top ``max_variants_per_fold`` variants ranked by precomputed ``fold_abs_z``."""
+    import hail as hl
 
     rows_ht = mt_scored.rows().select("fold_abs_z")
     top_sets: dict[int, list[tuple[Any, float]]] = {}
@@ -166,10 +170,9 @@ def _annotate_and_filter_fold_candidates(
         for k, _ in top_sets[f]:
             union_keys.add(k)
 
-    union_df = pd.DataFrame(
-        [{"locus": k[0], "alleles": k[1]} for k in union_keys]
-    )
-    # Build Hail Table of union keys directly via locus/alleles literals
+    if not union_keys:
+        return mt_scored.filter_rows(False), top_sets
+
     union_ht = hl.Table.parallelize(
         [{"locus": k[0], "alleles": k[1]} for k in union_keys],
         hl.tstruct(locus=mt_scored.locus.dtype, alleles=mt_scored.alleles.dtype),
@@ -202,6 +205,7 @@ def main(argv: list[str] | None = None) -> None:
             "spark.hadoop.fs.gs.requester.pays.mode": "AUTO",
             "spark.hadoop.fs.gs.requester.pays.project.id": args.project,
         },
+        idempotent=True,
     )
     mt = hl.read_matrix_table(args.acaf_mt)
 
@@ -260,13 +264,32 @@ def main(argv: list[str] | None = None) -> None:
     if store:
         store.upload_file(samples_path, "acaf_samples.parquet")
 
+    # Clumping-first screening: compute fold |z| before LD pruning to avoid genome-wide hl.ld_prune
+    if args.splits and n_outer > 0:
+        mt_scored = _annotate_fold_abs_z(mt, n_outer=n_outer).persist()
+        mt_pre, _ = _select_top_per_fold(mt_scored, n_outer=n_outer, max_variants_per_fold=args.pre_prune_per_fold)
+        mt_pre = mt_pre.persist()
+        mt_scored.unpersist()
+        mt.unpersist()
+    else:
+        mt_pre = mt
+
+    ctrl_ids = sorted(manifest.loc[manifest["label"] == 0, "person_id"].astype(str).tolist())
+    rng = np.random.default_rng(20261128)
+    if len(ctrl_ids) > args.ld_sample_size:
+        ctrl_sample = rng.choice(ctrl_ids, size=args.ld_sample_size, replace=False).tolist()
+    else:
+        ctrl_sample = ctrl_ids
+    ctrl_set = hl.literal(set(ctrl_sample))
+    mt_ld_sub = mt_pre.filter_cols(ctrl_set.contains(mt_pre.s))
+
     for r2 in args.ld_r2:
-        pruned_ht = hl.ld_prune(mt.GT, r2=float(r2), bp_window_size=args.bp_window_size)
-        mt_pruned = mt.filter_rows(hl.is_defined(pruned_ht[mt.row_key]))
+        pruned_ht = hl.ld_prune(mt_ld_sub.GT, r2=float(r2), bp_window_size=args.bp_window_size)
+        mt_pruned = mt_pre.filter_rows(hl.is_defined(pruned_ht[mt_pre.row_key]))
 
         top_sets = None
         if args.splits and n_outer > 0:
-            mt_export, top_sets = _annotate_and_filter_fold_candidates(
+            mt_export, top_sets = _select_top_per_fold(
                 mt_pruned, n_outer=n_outer, max_variants_per_fold=args.max_variants_per_fold
             )
         else:

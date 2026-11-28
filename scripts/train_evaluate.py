@@ -111,12 +111,14 @@ def _build_features_for_split(
             str(rep_params["aggregation"]),
             str(rep_params["transform"]),
         )
-        X_full, all_names = stage2_cache[key2]
-        X_tr_raw = X_full[train_idx]
-        X_ev_raw = X_full[eval_idx]
+        X_full, all_names, fold_cands = stage2_cache[key2]
+        cand_cols = fold_cands[outer_fold] if (fold_cands is not None and outer_fold in fold_cands) else None
+        X_tr_raw = X_full[train_idx][:, cand_cols] if cand_cols is not None else X_full[train_idx]
+        X_ev_raw = X_full[eval_idx][:, cand_cols] if cand_cols is not None else X_full[eval_idx]
+        cand_names = [all_names[i] for i in cand_cols] if cand_cols is not None else list(all_names)
         top_k = rep_params["top_k_genes"]
         if top_k == "all" or int(top_k) >= X_tr_raw.shape[1]:
-            X_gen_tr, X_gen_ev, gen_names = X_tr_raw, X_ev_raw, list(all_names)
+            X_gen_tr, X_gen_ev, gen_names = X_tr_raw, X_ev_raw, cand_names
         else:
             r_key = rank_cache_key_prefix + ("s2", *key2)
             if r_key not in rank_cache:
@@ -124,7 +126,7 @@ def _build_features_for_split(
             sel = rank_cache[r_key][: int(top_k)]
             X_gen_tr = X_tr_raw[:, sel]
             X_gen_ev = X_ev_raw[:, sel]
-            gen_names = [all_names[i] for i in sel]
+            gen_names = [cand_names[i] for i in sel]
 
     elif stage == 3:
         key3 = (
@@ -212,7 +214,7 @@ def run_training_pipeline(
 
     rep_grid = get_representation_grid(stage, preset=grid_preset)
     acaf_cache: dict[float, tuple[sparse.csr_matrix, Any, dict[int, np.ndarray] | None]] = {}
-    stage2_cache: dict[tuple[str, str, str], tuple[sparse.csr_matrix, list[str]]] = {}
+    stage2_cache: dict[tuple[str, str, str], tuple[sparse.csr_matrix, list[str], dict[int, np.ndarray] | None]] = {}
     stage3_cache: dict[tuple[float, str, str, str], tuple[sparse.csr_matrix, list[str]]] = {}
 
     if stage == 1:

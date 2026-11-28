@@ -112,6 +112,13 @@ class TestPipelineSmoke(unittest.TestCase):
             pd.DataFrame({"gene": genes}).to_parquet(s3_dir / "stage3_genes.parquet", index=False)
             manifest[["person_id", "label"]].to_parquet(s2_dir / "stage2_samples.parquet", index=False)
             manifest[["person_id", "label"]].to_parquet(s3_dir / "stage3_samples.parquet", index=False)
+            s2_cand_rows = [
+                {"outer_fold": f, "scope": scope, "rank": r, "gene_col_idx": r, "train_abs_z": float(n_genes - r)}
+                for f in range(5)
+                for scope in ("all_coding", "nonsynonymous_plus_lof")
+                for r in range(min(50, n_genes))
+            ]
+            pd.DataFrame(s2_cand_rows).to_parquet(s2_dir / "stage2_fold_candidates.parquet", index=False)
             sparse.save_npz(s2_dir / "stage2_all_coding_dosage_sum.npz", X_g_all)
             sparse.save_npz(s2_dir / "stage2_nonsynonymous_plus_lof_binary_carrier.npz", X_g_nonsyn)
             sparse.save_npz(s3_dir / "stage3_plof_af_0p01_unweighted_count.npz", X_plof)
@@ -201,6 +208,9 @@ class TestPipelineSmoke(unittest.TestCase):
             exported = epr.export_paper_results(outputs_dir=out_dir, results_dir=res_dir, min_cell_size=20)
             self.assertIn("stage_model_comparison", exported)
             self.assertTrue(exported["stage_model_comparison"].exists())
+            comp_df = pd.read_csv(exported["stage_model_comparison"])
+            self.assertIn("grid_preset", comp_df.columns)
+            self.assertTrue((comp_df["n_outer_folds"] == 5).all())
             self.assertTrue(exported["pr_roc_curves"].exists())
             self.assertIn("stage1_n_variants_sensitivity", exported)
 

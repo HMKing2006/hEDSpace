@@ -101,7 +101,7 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                 {
                     "consequence_scope": ["all_coding", "nonsynonymous_plus_lof"],
                     "aggregation": ["dosage_sum", "binary_carrier"],
-                    "top_k_genes": [500, 2000, "all"],
+                    "top_k_genes": [500, 2000],
                     "transform": ["raw", "log1p"],
                 }
             )

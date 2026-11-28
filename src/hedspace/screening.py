@@ -241,14 +241,15 @@ def load_stage2_gene_matrix(
     aggregation: str,
     transform: str,
     person_ids: list[str] | np.ndarray,
-) -> tuple[sparse.csr_matrix, list[str]]:
-    """Load pre-aggregated Stage 2 gene-level sparse matrix and align rows to ``person_ids``."""
+) -> tuple[sparse.csr_matrix, list[str], dict[int, np.ndarray] | None]:
+    """Load pre-aggregated Stage 2 gene-level sparse matrix, align rows, and load fold masks."""
     import pandas as pd
 
     base = Path(stage2_dir)
     npz_path = base / f"stage2_{consequence_scope}_{aggregation}.npz"
     genes_path = base / "stage2_genes.parquet"
     samp_path = base / "stage2_samples.parquet"
+    cand_path = base / "stage2_fold_candidates.parquet"
 
     X_raw = sparse.load_npz(npz_path).tocsr()
     genes_df = pd.read_parquet(genes_path)
@@ -256,7 +257,20 @@ def load_stage2_gene_matrix(
     X_aligned = _align_csr_to_person_ids(X_raw, samples_df, person_ids, str(samp_path))
     X_tx = apply_sparse_transform(X_aligned, transform=transform)
     gene_names = [f"{g}_{consequence_scope}_{aggregation}" for g in genes_df["gene"].astype(str)]
-    return X_tx, gene_names
+
+    fold_candidates: dict[int, np.ndarray] | None = None
+    if cand_path.exists():
+        cand_df = pd.read_parquet(cand_path)
+        if "scope" in cand_df.columns:
+            scoped = cand_df[cand_df["scope"].astype(str) == str(consequence_scope)]
+            if not scoped.empty:
+                cand_df = scoped
+        fold_candidates = {}
+        for fold_val, grp in cand_df.groupby("outer_fold"):
+            ordered = grp.sort_values("rank")["gene_col_idx"].to_numpy(dtype=np.int64)
+            fold_candidates[int(fold_val)] = ordered
+
+    return X_tx, gene_names, fold_candidates
 
 
 def _af_tag(max_af: float) -> str:
