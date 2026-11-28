@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import heapq
 import os
 import re
 import sys
@@ -96,7 +97,7 @@ def build_cohort_sql(
     non_cutis_csv = ", ".join(str(i) for i in non_cutis_monogenic)
 
     cutis_filter = (
-        "AND NOT REGEXP_CONTAINS(LOWER(c.concept_name), r'senilis|senile|eyelid|blepharochalasis|dermatochalasis')"
+        "AND NOT REGEXP_CONTAINS(LOWER(c.concept_name), r'acquired|senilis|senile|eyelid|blepharochalasis|dermatochalasis')"
         if exclude_acquired_cutis_laxa
         else ""
     )
@@ -204,7 +205,7 @@ def prune_related_samples(
     is_case: dict[str, bool],
     related_pairs: list[tuple[str, str]],
 ) -> set[str]:
-    """Prune related individuals, always preferring to retain cases over controls."""
+    """Prune related individuals in O((V + E) log V), preferring to retain cases over controls."""
     eligible = set(sample_ids)
     adj: dict[str, set[str]] = {}
     for a, b in related_pairs:
@@ -214,28 +215,36 @@ def prune_related_samples(
 
     removed: set[str] = set()
     # First resolve all case-control pairs by dropping the control
-    for u, nbrs in list(adj.items()):
+    for u, nbrs in adj.items():
         if u in removed or not is_case.get(u, False):
             continue
-        for v in list(nbrs):
+        for v in nbrs:
             if v not in removed and not is_case.get(v, False):
                 removed.add(v)
 
-    # Next greedily drop highest-degree remaining individuals in related pairs
-    while True:
-        active_deg: list[tuple[int, int, str]] = []
-        for u, nbrs in adj.items():
-            if u in removed:
-                continue
-            deg = sum(1 for v in nbrs if v not in removed)
-            if deg > 0:
-                # Prefer removing controls (0) before cases (1), then higher degree
-                active_deg.append((0 if not is_case.get(u, False) else 1, -deg, u))
-        if not active_deg:
-            break
-        active_deg.sort()
-        drop_id = active_deg[0][2]
-        removed.add(drop_id)
+    # Next greedily drop highest-degree remaining individuals via lazy-deletion min-heap
+    deg: dict[str, int] = {}
+    heap: list[tuple[int, int, str]] = []
+    for u, nbrs in adj.items():
+        if u in removed:
+            continue
+        d = sum(1 for v in nbrs if v not in removed)
+        if d > 0:
+            deg[u] = d
+            # Remove controls (0) before cases (1), then highest degree (-d)
+            heapq.heappush(heap, (0 if not is_case.get(u, False) else 1, -d, u))
+
+    while heap:
+        _prio, neg_d, u = heapq.heappop(heap)
+        if u in removed or deg.get(u, 0) != -neg_d or -neg_d <= 0:
+            continue
+        removed.add(u)
+        deg[u] = 0
+        for v in adj[u]:
+            if v not in removed and deg.get(v, 0) > 0:
+                deg[v] -= 1
+                if deg[v] > 0:
+                    heapq.heappush(heap, (0 if not is_case.get(v, False) else 1, -deg[v], v))
 
     return eligible - removed
 
@@ -295,10 +304,16 @@ def build_matched_cohort(
     return matched
 
 
-def _load_ancestry_table(path: str) -> Any:
+def _read_tabular_fast(path: str, dtype: Any = None) -> Any:
     import pandas as pd
 
-    df = pd.read_csv(path, sep=None, engine="python")
+    if path.lower().endswith((".tsv", ".tsv.gz", ".txt", ".txt.gz")):
+        return pd.read_csv(path, sep="\t", dtype=dtype)
+    return pd.read_csv(path, sep=None, engine="python", dtype=dtype)
+
+
+def _load_ancestry_table(path: str) -> Any:
+    df = _read_tabular_fast(path)
     id_col = "research_id" if "research_id" in df.columns else ("person_id" if "person_id" in df.columns else "sample_id")
     df = df.rename(columns={id_col: "person_id"})
     df["person_id"] = df["person_id"].astype(str)
@@ -326,9 +341,7 @@ def _load_ancestry_table(path: str) -> Any:
 
 
 def _load_id_set(path: str) -> set[str]:
-    import pandas as pd
-
-    df = pd.read_csv(path, sep=None, engine="python", dtype=str)
+    df = _read_tabular_fast(path, dtype=str)
     for col in ("research_id", "person_id", "sample_id", "s"):
         if col in df.columns:
             return set(df[col].dropna().astype(str))
@@ -336,12 +349,10 @@ def _load_id_set(path: str) -> set[str]:
 
 
 def _load_related_pairs(path: str) -> list[tuple[str, str]]:
-    import pandas as pd
-
-    df = pd.read_csv(path, sep=None, engine="python", dtype=str)
+    df = _read_tabular_fast(path, dtype=str)
     cols = list(df.columns)
-    c1 = next((c for c in ("i", "id1", "research_id_1", "sample_1") if c in cols), cols[0])
-    c2 = next((c for c in ("j", "id2", "research_id_2", "sample_2") if c in cols), cols[1])
+    c1 = next((c for c in ("i.s", "i", "id1", "research_id_1", "sample_1") if c in cols), cols[0])
+    c2 = next((c for c in ("j.s", "j", "id2", "research_id_2", "sample_2") if c in cols), cols[1])
     return list(zip(df[c1].astype(str), df[c2].astype(str)))
 
 
@@ -382,9 +393,11 @@ def main(argv: list[str] | None = None) -> None:
     if not args.ancestry_tsv:
         raise SystemExit("--ancestry-tsv is required when building manifests.")
 
+    print("Querying BigQuery EHR cohort...", flush=True)
     ehr_df = client.query(build_cohort_sql(args.dataset)).to_dataframe()
     ehr_df["person_id"] = ehr_df["person_id"].astype(str)
 
+    print("Loading ancestry/PC table...", flush=True)
     anc_df = _load_ancestry_table(args.ancestry_tsv)
     merged = ehr_df.merge(anc_df, on="person_id", how="inner")
 
@@ -406,6 +419,7 @@ def main(argv: list[str] | None = None) -> None:
     eligible["label"] = np.where((eligible["has_heds"] == 1) & (eligible["has_monogenic_ctd"] == 0), 1, 0)
 
     if args.relatedness_tsv:
+        print("Pruning related individuals...", flush=True)
         pairs = _load_related_pairs(args.relatedness_tsv)
         case_map = dict(zip(eligible["person_id"], eligible["label"] == 1))
         kept = prune_related_samples(eligible["person_id"].tolist(), case_map, pairs)
@@ -416,6 +430,7 @@ def main(argv: list[str] | None = None) -> None:
     nat_path = out_dir / "manifest_natural_prevalence.parquet"
     eligible.to_parquet(nat_path, index=False)
 
+    print("Building matched sensitivity cohort and CV splits...", flush=True)
     matched = build_matched_cohort(eligible, max_controls_per_case=args.max_matched_ratio, seed=args.seed)
     matched_path = out_dir / "manifest_matched.parquet"
     matched.to_parquet(matched_path, index=False)

@@ -38,11 +38,16 @@ MONOGENIC_CTD_EXCLUSION_CONCEPTS: dict[int, str] = {
 # Cutis laxa (4242416) rolls up acquired senile/eyelid forms in OMOP; audited/filtered in Phase 1 SQL
 CUTIS_LAXA_PARENT_CONCEPT_ID = 4242416
 
-# ICD-10-CM source code prefixes audited for non-hEDS monogenic EDS (e.g. Kyphoscoliotic Q79.63)
+# ICD-10-CM source code prefixes audited for non-hEDS monogenic EDS (Classical Q79.61, Vascular Q79.63)
 MONOGENIC_EDS_ICD10_PREFIXES: tuple[str, ...] = ("Q79.61", "Q79.63")
 
 # Non-monogenic hypermobility / HSD concepts explicitly allowed in the audit (not excluded)
-HSD_STANDARD_CONCEPT_IDS: tuple[int, ...] = (4324953,)  # Familial articular hypermobility syndrome
+HSD_STANDARD_CONCEPT_IDS: tuple[int, ...] = (
+    4324953,  # Familial articular hypermobility syndrome
+    76790,    # Hypermobility syndrome
+    4347405,  # Generalized benign joint hypermobility
+    4345678,  # Localized benign joint hypermobility
+)
 HSD_NAME_REGEX = r"(hypermobility spectrum|benign.*hypermobil|generalized.*joint hypermobil|familial articular hypermobil)"
 
 # Column names prohibited in Git-tracked summary tables

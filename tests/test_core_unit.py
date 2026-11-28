@@ -156,7 +156,7 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
         sql = bcm.build_cohort_sql("wb-silky-artichoke-2408.C2025Q4R6")
         self.assertIn("4148925", sql)
         self.assertIn("4242416", sql)
-        self.assertIn("senilis|senile|eyelid", sql)
+        self.assertIn("acquired|senilis|senile|eyelid", sql)
         self.assertIn("Q79.63", sql)
         self.assertIn("4324953", sql)
         # Ensure 79145 appears in generic_eds_concepts, not inside monogenic_concepts
@@ -171,6 +171,17 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
         self.assertIn("case1", kept)
         self.assertNotIn("ctrl1", kept)
         self.assertEqual(len(kept & {"ctrl2", "ctrl3"}), 1)
+
+        # Scale/correctness check: 10,000 nodes and 8,000 random pairs must finish fast with 0 remaining pairs
+        rng = np.random.default_rng(7)
+        big_ids = [f"S{i}" for i in range(10_000)]
+        big_cases = {sid: (i < 50) for i, sid in enumerate(big_ids)}
+        a_idx = rng.integers(0, 10_000, size=8_000)
+        b_idx = rng.integers(0, 10_000, size=8_000)
+        big_pairs = [(big_ids[a], big_ids[b]) for a, b in zip(a_idx, b_idx) if a != b]
+        kept_big = bcm.prune_related_samples(big_ids, big_cases, big_pairs)
+        for a, b in big_pairs:
+            self.assertFalse(a in kept_big and b in kept_big)
 
 
 if __name__ == "__main__":
