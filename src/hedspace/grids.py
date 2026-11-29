@@ -29,20 +29,36 @@ def _dedup_stage3_configs(configs: list[dict[str, Any]]) -> list[dict[str, Any]]
     return out
 
 
-def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str, Any]]:
-    """Return list of representation parameter dicts for Stage 0, 1, 2, or 3."""
-    if stage == 0:
+def get_representation_grid(stage: int | float | str, preset: str = "coarse") -> list[dict[str, Any]]:
+    """Return list of representation parameter dicts for Stage 0, 0.5, 1, 2, or 3."""
+    s_val = float(stage)
+    if abs(s_val - 0.0) < 1e-6:
+        if preset == "smoke":
+            return [{"n_pcs": 10, "include_ehr_utilization": False}]
+        if preset == "coarse":
+            return _cartesian(
+                {"n_pcs": [5, 16], "include_ehr_utilization": [False]}
+            )
+        if preset == "full":
+            return _cartesian(
+                {"n_pcs": [5, 10, 16], "include_ehr_utilization": [False]}
+            )
+        raise ValueError(f"Unknown grid preset: {preset!r}")
+
+    if abs(s_val - 0.5) < 1e-6:
         if preset == "smoke":
             return [{"n_pcs": 10, "include_ehr_utilization": True}]
         if preset == "coarse":
             return _cartesian(
-                {"n_pcs": [5, 16], "include_ehr_utilization": [False, True]}
+                {"n_pcs": [5, 16], "include_ehr_utilization": [True]}
             )
         if preset == "full":
             return _cartesian(
-                {"n_pcs": [5, 10, 16], "include_ehr_utilization": [False, True]}
+                {"n_pcs": [5, 10, 16], "include_ehr_utilization": [True]}
             )
         raise ValueError(f"Unknown grid preset: {preset!r}")
+
+    stage = int(round(s_val))
 
     if stage == 1:
         if preset == "smoke":

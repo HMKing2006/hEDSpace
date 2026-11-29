@@ -14,7 +14,8 @@ Hypermobile Ehlers-Danlos syndrome is the most common subtype of Ehlers-Danlos s
 
 - **Phenotyping & Prevalence-Aware Cohorts:** Strict hEDS case definition (excluding non-hEDS monogenic EDS subtypes and Mendelian connective-tissue disorders such as Marfan, Loeys-Dietz, and Osteogenesis Imperfecta, while tracking non-monogenic HSD/hypermobility codes for sensitivity analyses). Controls are drawn programmatically from all eligible, unrelated, QC-passing short-read WGS participants at natural AoU prevalence (~0.2%), paired with an ancestry/sex/age-matched sensitivity cohort.
 - **Staged Feature Progression:** Features are benchmarked sequentially on identical outer cross-validation splits to isolate incremental predictive value ($\Delta\text{PR-AUC}$, $\Delta\text{ROC-AUC}$):
-  - **Stage 0:** Covariates baseline (genetic ancestry PCs, sex at birth, age, EHR utilization)
+  - **Stage 0 (Clean Confounder Baseline, No EHR):** Age, sex at birth, and genetic ancestry PCs (`PC1`–`PC16`)—excluding EHR utilization to prevent reverse causality when testing incremental DNA signal
+  - **Stage 0.5 (Demographics + PCs + EHR):** Stage 0 confounders plus EHR utilization (visit count, condition count, observation span) as a clinical-context benchmark
   - **Stage 1:** Raw common-variant dosage vector (ACAF callset, LD-pruned and screened strictly inside training folds)
   - **Stage 2:** Gene-level coding/genic feature matrix (Exome callset + CDRv9 variant annotations)
   - **Stage 3:** Rare-variant gene burden matrix (predicted loss-of-function and damaging missense tiers)

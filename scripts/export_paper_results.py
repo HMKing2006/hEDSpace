@@ -20,6 +20,29 @@ from hedspace.compliance import check_dataframe_aou_compliance
 from hedspace.metrics import expected_calibration_error, summarize_outer_folds
 
 
+def _canonical_stage_and_mode(
+    raw_stage: Any,
+    feature_mode: Any,
+    inc_ehr: Any = None,
+) -> tuple[str, str]:
+    """Map cached Stage 0/0.5/1/2/3 runs into unified Stage 0 (no-EHR) vs 0.5 (with-EHR) labels."""
+    s_val = float(raw_stage)
+    fmode = str(feature_mode or "")
+    ehr_flag = str(inc_ehr).strip().lower() if inc_ehr is not None else ""
+    if abs(s_val - 0.0) < 1e-6:
+        if fmode == "no_ehr" or inc_ehr is False or ehr_flag == "false":
+            return "0", "demographics_pcs_no_ehr"
+        return "0.5", "demographics_pcs_plus_ehr"
+    if abs(s_val - 0.5) < 1e-6:
+        return "0.5", "demographics_pcs_plus_ehr"
+    stage_s = str(int(round(s_val)))
+    if fmode == "plus_stage0_no_ehr":
+        return stage_s, "plus_stage0_no_ehr"
+    if fmode in ("plus_stage0", "plus_stage0_5"):
+        return stage_s, "plus_stage0.5_with_ehr"
+    return stage_s, fmode
+
+
 def export_paper_results(
     outputs_dir: str | Path = "outputs",
     results_dir: str | Path = "results",
@@ -60,10 +83,16 @@ def export_paper_results(
         cfg = json.loads(cfg_p.read_text())
         met = json.loads(met_p.read_text())
         run_ids.append(rdir.name)
-        key = (
-            cfg.get("stage"),
+        best_rep = cfg.get("best_rep_params") or {}
+        canon_stage, canon_mode = _canonical_stage_and_mode(
+            cfg.get("stage", 0),
             cfg.get("feature_mode"),
-            cfg.get("model"),
+            best_rep.get("include_ehr_utilization"),
+        )
+        key = (
+            canon_stage,
+            canon_mode,
+            str(cfg.get("model")),
             str(cfg.get("grid_preset", "unknown")),
             bool(cfg.get("permutation_check", False)),
         )
@@ -81,6 +110,7 @@ def export_paper_results(
     # 1. Stage x Model comparison table
     comp_rows: list[dict[str, Any]] = []
     stage0_baselines: dict[tuple[str, str], tuple[float, float]] = {}
+    stage0_5_baselines: dict[tuple[str, str], tuple[float, float]] = {}
 
     metric_cols = (
         "pr_auc",
@@ -96,7 +126,11 @@ def export_paper_results(
         "matched_roc_auc",
     )
 
-    for key, m_list in sorted(grouped_metrics.items()):
+    sorted_items = sorted(
+        grouped_metrics.items(),
+        key=lambda kv: (float(kv[0][0]), kv[0][1], kv[0][2], kv[0][3], kv[0][4]),
+    )
+    for key, m_list in sorted_items:
         stage, fmode, model_name, grid_preset, perm = key
         summ = summarize_outer_folds(m_list)
         min_fold_pos = min(int(m["n_pos"]) for m in m_list)
@@ -116,8 +150,13 @@ def export_paper_results(
                 row[f"{metric_name}_mean"] = summ[metric_name]["mean"]
                 row[f"{metric_name}_ci95_low"] = summ[metric_name]["ci95_low"]
                 row[f"{metric_name}_ci95_high"] = summ[metric_name]["ci95_high"]
-        if stage == 0 and not perm:
+        if stage == "0" and not perm:
             stage0_baselines[(str(model_name), str(grid_preset))] = (
+                row.get("pr_auc_mean", float("nan")),
+                row.get("roc_auc_mean", float("nan")),
+            )
+        elif stage == "0.5" and not perm:
+            stage0_5_baselines[(str(model_name), str(grid_preset))] = (
                 row.get("pr_auc_mean", float("nan")),
                 row.get("roc_auc_mean", float("nan")),
             )
@@ -136,6 +175,18 @@ def export_paper_results(
         else float("nan")
         for _, r in comp_df.iterrows()
     ]
+    comp_df["delta_pr_auc_vs_stage0_5"] = [
+        (r["pr_auc_mean"] - stage0_5_baselines[(str(r["model"]), str(r["grid_preset"]))][0])
+        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_5_baselines)
+        else float("nan")
+        for _, r in comp_df.iterrows()
+    ]
+    comp_df["delta_roc_auc_vs_stage0_5"] = [
+        (r["roc_auc_mean"] - stage0_5_baselines[(str(r["model"]), str(r["grid_preset"]))][1])
+        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_5_baselines)
+        else float("nan")
+        for _, r in comp_df.iterrows()
+    ]
 
     check_dataframe_aou_compliance(
         comp_df,
@@ -150,7 +201,14 @@ def export_paper_results(
     # 2. Grid-search summary table + per-stage representation sensitivity plots
     grid_parquet = out_root / "grid_search_results.parquet"
     if grid_parquet.exists():
-        grid_df = pd.read_parquet(grid_parquet)
+        grid_df = pd.read_parquet(grid_parquet).copy()
+        ehr_col = grid_df["rep_include_ehr_utilization"] if "rep_include_ehr_utilization" in grid_df.columns else [None] * len(grid_df)
+        canon_pairs = [
+            _canonical_stage_and_mode(st, fm, ehr)
+            for st, fm, ehr in zip(grid_df["stage"], grid_df["feature_mode"], ehr_col)
+        ]
+        grid_df["stage"] = [p[0] for p in canon_pairs]
+        grid_df["feature_mode"] = [p[1] for p in canon_pairs]
         group_cols = [
             c
             for c in grid_df.columns
@@ -180,7 +238,7 @@ def export_paper_results(
         ):
             if rep_col not in gs_summary.columns:
                 continue
-            sub = gs_summary[(gs_summary["stage"] == stage_id) & (~gs_summary["permutation_check"])].copy()
+            sub = gs_summary[(gs_summary["stage"].astype(str) == str(stage_id)) & (~gs_summary["permutation_check"])].copy()
             if "grid_preset" in sub.columns and (sub["grid_preset"] == "coarse").any():
                 sub = sub[sub["grid_preset"] == "coarse"]
             if sub.empty:
@@ -211,7 +269,10 @@ def export_paper_results(
 
     # 3. Top feature importance summary (aggregate importance only — no carrier counts)
     imp_rows: list[pd.DataFrame] = []
-    for key, dfs in sorted(grouped_imps.items()):
+    for key, dfs in sorted(
+        grouped_imps.items(),
+        key=lambda kv: (float(kv[0][0]), kv[0][1], kv[0][2], kv[0][3], kv[0][4]),
+    ):
         stage, fmode, model_name, grid_preset, perm = key
         if perm:
             continue
@@ -237,6 +298,8 @@ def export_paper_results(
 
     # 4. Mean interpolated PR & ROC curves + binned (>=20/bin) calibration curves
     non_perm_oofs = {k: v for k, v in grouped_oofs.items() if not k[4]}
+    if any(k[3] == "coarse" for k in non_perm_oofs):
+        non_perm_oofs = {k: v for k, v in non_perm_oofs.items() if k[3] == "coarse"}
     if non_perm_oofs:
         fig, (ax_pr, ax_roc) = plt.subplots(1, 2, figsize=(11, 4.5))
         recall_grid = np.linspace(0.0, 1.0, 101)
@@ -245,7 +308,10 @@ def export_paper_results(
         cal_fig, cal_ax = plt.subplots(figsize=(5.5, 5))
         cal_ax.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Perfect")
 
-        for (stage, fmode, model_name, grid_preset, _), fold_dfs in sorted(non_perm_oofs.items()):
+        for (stage, fmode, model_name, grid_preset, _), fold_dfs in sorted(
+            non_perm_oofs.items(),
+            key=lambda kv: (float(kv[0][0]), kv[0][1], kv[0][2], kv[0][3], kv[0][4]),
+        ):
             label_str = f"S{stage} ({fmode}, {grid_preset}) {model_name}"
             pr_interp_list: list[np.ndarray] = []
             tpr_interp_list: list[np.ndarray] = []

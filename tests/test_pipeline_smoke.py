@@ -127,7 +127,7 @@ class TestPipelineSmoke(unittest.TestCase):
             models = ["logistic_regression", "random_forest", "xgboost", "mlp"]
             s0 = te.run_training_pipeline(
                 stage=0,
-                feature_mode="standalone",
+                feature_mode="no_ehr",
                 model_names=models,
                 grid_preset="smoke",
                 manifest_path=manifest_path,
@@ -137,9 +137,21 @@ class TestPipelineSmoke(unittest.TestCase):
             )
             self.assertEqual(set(s0.keys()), set(models))
 
+            s0_5 = te.run_training_pipeline(
+                stage=0.5,
+                feature_mode="with_ehr",
+                model_names=["logistic_regression"],
+                grid_preset="smoke",
+                manifest_path=manifest_path,
+                splits_path=splits_path,
+                out_dir=out_dir,
+                skip_existing=True,
+            )
+            self.assertIn("logistic_regression", s0_5)
+
             s0_cached = te.run_training_pipeline(
                 stage=0,
-                feature_mode="standalone",
+                feature_mode="no_ehr",
                 model_names=["logistic_regression"],
                 grid_preset="smoke",
                 manifest_path=manifest_path,
@@ -151,6 +163,25 @@ class TestPipelineSmoke(unittest.TestCase):
                 s0["logistic_regression"]["pr_auc"]["mean"],
                 s0_cached["logistic_regression"]["pr_auc"]["mean"],
             )
+
+            # Verify Stage 0 no_ehr excludes EHR utilization features
+            s0_imp_files = list(out_dir.glob("runs/stage0_logistic_regression_fold0_*/feature_importance.parquet"))
+            self.assertTrue(len(s0_imp_files) >= 1)
+            s0_feats = set(pd.read_parquet(s0_imp_files[0])["feature"].astype(str))
+            self.assertTrue(s0_feats.isdisjoint({"n_visits", "n_conditions", "ehr_span_years"}))
+
+            s1_no_ehr = te.run_training_pipeline(
+                stage=1,
+                feature_mode="plus_stage0_no_ehr",
+                model_names=["logistic_regression"],
+                grid_preset="smoke",
+                manifest_path=manifest_path,
+                splits_path=splits_path,
+                acaf_dir=acaf_dir,
+                out_dir=out_dir,
+                skip_existing=True,
+            )
+            self.assertIn("logistic_regression", s1_no_ehr)
 
             s1 = te.run_training_pipeline(
                 stage=1,
@@ -210,6 +241,9 @@ class TestPipelineSmoke(unittest.TestCase):
             self.assertTrue(exported["stage_model_comparison"].exists())
             comp_df = pd.read_csv(exported["stage_model_comparison"])
             self.assertIn("grid_preset", comp_df.columns)
+            self.assertIn("delta_pr_auc_vs_stage0_5", comp_df.columns)
+            self.assertIn("0", set(comp_df["stage"].astype(str)))
+            self.assertIn("0.5", set(comp_df["stage"].astype(str)))
             self.assertTrue((comp_df["n_outer_folds"] == 5).all())
             self.assertTrue(exported["pr_roc_curves"].exists())
             self.assertIn("stage1_n_variants_sensitivity", exported)

@@ -78,16 +78,18 @@ A manuscript-ordered **living Methods draft and scientific decision trail** for 
 
 ## 4. Feature Representations & Staged Progression
 
-**Current Method:** Predictive modeling follows a sequential four-stage ablation ladder evaluated on identical outer cross-validation splits (with genomic Stages 1–3 evaluated both standalone and combined with Stage 0 covariates to quantify incremental genetic lift):
-1. **Stage 0 (Covariates Baseline):** Genetic ancestry principal components (`PC1`–`PC16`), sex at birth, age, and EHR utilization (encounter count and observation span).
-2. **Stage 1 (Raw Variant Dosage Vector):** LD-pruned common biallelic variants from CDRv9 ACAF (`0/1/2` additive or `0/1` dominant encoding), screened strictly inside training folds.
-3. **Stage 2 (Gene-Level Feature Matrix):** Per-gene aggregated coding/genic alternate allele dosages, variant counts, or binary carrier indicators across all allele frequencies from CDRv9 Exome + `variant_annotation_table_CDRv9` (~19,000 protein-coding genes).
-4. **Stage 3 (Rare-Variant Burden Matrix):** Per-gene rare-variant collapsing/burden features ($\text{AF} < 0.01, 0.001, 0.0001$) partitioned by predicted loss-of-function (pLoF) and damaging missense pathogenicity tiers (REVEL, AlphaMissense, CADD).
+**Current Method:** Predictive modeling follows a sequential ablation ladder evaluated on identical outer cross-validation splits (with genomic Stages 1–3 evaluated standalone, combined with clean no-EHR **Stage 0** confounders to measure true DNA lift without reverse causality, and combined with **Stage 0.5** covariates including EHR utilization):
+1. **Stage 0 (Clean Confounder Baseline, No EHR):** Age (`age_years`), sex at birth (`sex_at_birth`), and genetic ancestry principal components (`PC1`–`PC16`). Strictly excludes EHR encounter/condition utilization to avoid reverse causality.
+2. **Stage 0.5 (Demographics + PCs + EHR Utilization):** Stage 0 covariates plus EHR encounter count, distinct condition count, and observation span (`n_visits`, `n_conditions`, `ehr_span_years`).
+3. **Stage 1 (Raw Variant Dosage Vector):** LD-pruned common biallelic variants from CDRv9 ACAF (`0/1/2` additive or `0/1` dominant encoding), screened strictly inside training folds.
+4. **Stage 2 (Gene-Level Feature Matrix):** Per-gene aggregated coding alternate allele dosages or binary carrier indicators across all allele frequencies from CDRv9 Exome + `variant_annotation_table_CDRv9` (fold-screened `uint8` CSR).
+5. **Stage 3 (Rare-Variant Burden Matrix):** Per-gene rare-variant collapsing/burden features ($\text{AF} < 0.01, 0.001, 0.0001$) partitioned by predicted loss-of-function (pLoF) and damaging missense pathogenicity tiers (REVEL / SpliceAI).
 
 <details>
 <summary>Decision Trail &amp; Lab Notes — Staged ordering rationale &amp; representation grids (2026-11-28)</summary>
 
 - **2026-11-28 — Why Stage 0 -> 1 -> 2 -> 3:** Benchmarking Stage 0 first establishes the exact demographic/ancestry/utilization ceiling. Testing raw common variants (Stage 1) -> unfiltered gene-level rollups (Stage 2) -> rare deleterious gene burdens (Stage 3) directly tests whether signal resides in common polygenic variation, general gene-level load (where common benign alleles may dilute signal), or rare coding burdens (where different patients carry distinct rare variants in the same gene).
+- **2026-11-29 — Separating Stage 0 (No EHR) from Stage 0.5 (With EHR):** Because `n_conditions` and `n_visits` can reflect post-symptom diagnostic workup (reverse causality) and dominated the initial covariate baseline (`ROC-AUC ~0.94`, `PR-AUC ~0.048`), we split the baseline into **Stage 0** (`age_years`, `sex_at_birth`, `pc_1`–`pc_16` only; `--stage 0 --feature-mode no_ehr`) vs. **Stage 0.5** (`+ n_visits, n_conditions, ehr_span_years`; the prior Stage 0 runs automatically canonicalized as `stage="0.5"` in `export_paper_results.py`). Genomic Stages 1–3 are accordingly evaluated under both `plus_stage0_no_ehr` (primary DNA lift test $\Delta$ vs. Stage 0) and `plus_stage0.5_with_ehr` ($\Delta$ vs. Stage 0.5), plus `standalone`.
 - **2026-11-28 — Representation parameter grids swept in nested CV:**
   - *Stage 0:* `n_pcs` $\in [5, 10, 16]$; `include_ehr_utilization` $\in [\text{False}, \text{True}]$.
   - *Stage 1:* `ld_r2` $\in [0.1, 0.2]$; `screening_method` $\in [\text{"train\_fold\_gwas\_p"}, \text{"l1\_screen"}]$; `n_variants` $\in [100, 500, 2000, 5000, 10000]$; `encoding` $\in [\text{"additive\_012"}, \text{"dominant\_01"}]$.

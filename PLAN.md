@@ -61,9 +61,13 @@ This plan outlines the end-to-end genomic classification pipeline for hypermobil
 
 With $n \approx 700$ positive cases against millions of genomic sites ($p \gg n$), choosing the right genome representation is the most consequential modeling decision. We will evaluate feature representations in a **strictly staged progression** on the **exact same outer CV splits**—benchmarking each genomic stage both standalone and `+ Stage 0 covariates` so $\Delta\text{PR-AUC}$ and $\Delta\text{ROC-AUC}$ over Stage 0 are directly comparable:
 
-### Stage 0: Covariates Baseline *(Start Here)*
-- **Representation:** Genetic ancestry PCs (`PC1`–`PC16`) + sex at birth + age + EHR utilization (encounter count / observation span).
-- **Purpose:** Quantifies how much signal comes from demographics, ancestry, and healthcare utilization alone, establishing the baseline every genomic representation must beat.
+### Stage 0: Clean Confounder Baseline *(No EHR — Primary DNA Baseline)*
+- **Representation:** Age (`age_years`), sex at birth (`sex_at_birth`), and genetic ancestry PCs (`PC1`–`PC16`), strictly **excluding EHR utilization** (`n_visits`, `n_conditions`, `ehr_span_years`) to prevent reverse causality (diagnosis-driven healthcare utilization).
+- **Purpose:** Quantifies baseline demographic + population-structure separability so genomic stages (`+ Stage 0`) directly test how much signal DNA adds above non-clinical confounders.
+
+### Stage 0.5: Demographics + Ancestry PCs + EHR Utilization
+- **Representation:** Stage 0 covariates plus EHR utilization (`n_visits`, `n_conditions`, `ehr_span_years`).
+- **Purpose:** Benchmarks clinical/healthcare-utilization signal alongside genomics (`+ Stage 0.5`) separately from the clean genetic lift test (`+ Stage 0`).
 
 ### Stage 1: Raw Variant Dosage Vector (Common Variants via ACAF)
 - **Representation:** One column per biallelic SNP/indel coded as alternate allele dosage (`0`, `1`, `2`), drawn from the CDRv9 **ACAF** callset.

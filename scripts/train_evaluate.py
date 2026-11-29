@@ -34,7 +34,7 @@ ALL_MODELS = ("logistic_regression", "random_forest", "xgboost", "mlp")
 
 
 def _build_features_for_split(
-    stage: int,
+    stage: int | float,
     feature_mode: str,
     rep_params: dict[str, Any],
     manifest_df: Any,
@@ -43,7 +43,7 @@ def _build_features_for_split(
     y_train: np.ndarray,
     outer_fold: int,
     acaf_cache: dict[float, tuple[sparse.csr_matrix, Any, dict[int, np.ndarray] | None]],
-    stage2_cache: dict[tuple[str, str, str], tuple[sparse.csr_matrix, list[str]]],
+    stage2_cache: dict[tuple[str, str, str], tuple[sparse.csr_matrix, list[str], dict[int, np.ndarray] | None]],
     stage3_cache: dict[tuple[float, str, str, str], tuple[sparse.csr_matrix, list[str]]],
     rank_cache: dict[tuple[Any, ...], np.ndarray],
     rank_cache_key_prefix: tuple[Any, ...],
@@ -54,16 +54,22 @@ def _build_features_for_split(
     X_s0_ev = None
     s0_names: list[str] = []
 
-    if stage == 0 or feature_mode == "plus_stage0":
+    if stage in (0, 0.5) or feature_mode in ("plus_stage0", "plus_stage0_no_ehr", "plus_stage0_5"):
+        if stage == 0 or feature_mode in ("no_ehr", "plus_stage0_no_ehr"):
+            include_ehr = False
+        elif stage == 0.5 or feature_mode == "plus_stage0_5":
+            include_ehr = True
+        else:
+            include_ehr = bool(rep_params.get("include_ehr_utilization", True))
         prep = Stage0Preprocessor(
             n_pcs=int(rep_params.get("n_pcs", 16)),
-            include_ehr_utilization=bool(rep_params.get("include_ehr_utilization", True)),
+            include_ehr_utilization=include_ehr,
         )
         X_s0_tr = prep.fit_transform(manifest_df.iloc[train_idx])
         X_s0_ev = prep.transform(manifest_df.iloc[eval_idx])
         s0_names = list(prep.feature_names_)
 
-    if stage == 0:
+    if stage in (0, 0.5):
         assert X_s0_tr is not None and X_s0_ev is not None
         return X_s0_tr, X_s0_ev, s0_names
 
@@ -152,7 +158,7 @@ def _build_features_for_split(
     else:
         raise ValueError(f"Unsupported stage={stage!r}")
 
-    if feature_mode == "plus_stage0":
+    if feature_mode in ("plus_stage0", "plus_stage0_no_ehr", "plus_stage0_5"):
         assert X_s0_tr is not None and X_s0_ev is not None
         X_tr = sparse.hstack([sparse.csr_matrix(X_s0_tr), X_gen_tr], format="csr")
         X_ev = sparse.hstack([sparse.csr_matrix(X_s0_ev), X_gen_ev], format="csr")
@@ -170,7 +176,7 @@ def _stratified_val_split(y: np.ndarray, val_frac: float = 0.15, seed: int = 202
 
 
 def run_training_pipeline(
-    stage: int,
+    stage: int | float,
     feature_mode: str,
     model_names: list[str],
     grid_preset: str,
@@ -503,8 +509,12 @@ def run_training_pipeline(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=int, required=True, choices=[0, 1, 2, 3])
-    parser.add_argument("--feature-mode", default="plus_stage0", choices=["standalone", "plus_stage0"])
+    parser.add_argument("--stage", required=True, choices=["0", "0.5", "1", "2", "3"])
+    parser.add_argument(
+        "--feature-mode",
+        default="plus_stage0",
+        choices=["standalone", "no_ehr", "plus_stage0", "plus_stage0_no_ehr", "plus_stage0_5"],
+    )
     parser.add_argument("--model", default="all", choices=[*ALL_MODELS, "all"])
     parser.add_argument("--grid-preset", default="coarse", choices=["smoke", "coarse", "full"])
     parser.add_argument("--manifest", default="data/manifest_natural_prevalence.parquet")
@@ -526,10 +536,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    stage_val: int | float = 0.5 if str(args.stage) == "0.5" else int(args.stage)
     models = list(ALL_MODELS) if args.model == "all" else [args.model]
-    mode = "standalone" if args.stage == 0 else args.feature_mode
+    if stage_val == 0:
+        mode = "no_ehr"
+    elif stage_val == 0.5:
+        mode = "with_ehr"
+    else:
+        mode = args.feature_mode
     summaries = run_training_pipeline(
-        stage=args.stage,
+        stage=stage_val,
         feature_mode=mode,
         model_names=models,
         grid_preset=args.grid_preset,
