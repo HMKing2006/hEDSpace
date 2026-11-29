@@ -61,14 +61,23 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                 },
             ]
         if preset == "coarse":
-            return _cartesian(
+            s1_grid = _cartesian(
                 {
                     "ld_r2": [0.1, 0.2],
                     "screening_method": ["train_fold_gwas_p"],
-                    "n_variants": [100, 500, 1000, 2000],
-                    "encoding": ["additive_012", "dominant_01"],
+                    "n_variants": [100, 500, 2000],
+                    "encoding": ["additive_012"],
                 }
             )
+            s1_grid.append(
+                {
+                    "ld_r2": 0.1,
+                    "screening_method": "train_fold_gwas_p",
+                    "n_variants": 500,
+                    "encoding": "dominant_01",
+                }
+            )
+            return s1_grid
         if preset == "full":
             return _cartesian(
                 {
@@ -102,7 +111,7 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                     "consequence_scope": ["all_coding", "nonsynonymous_plus_lof"],
                     "aggregation": ["dosage_sum", "binary_carrier"],
                     "top_k_genes": [500, 2000],
-                    "transform": ["raw", "log1p"],
+                    "transform": ["log1p"],
                 }
             )
         if preset == "full":
@@ -141,12 +150,25 @@ def get_representation_grid(stage: int, preset: str = "coarse") -> list[dict[str
                     "functional_mask": [
                         "plof_only",
                         "plof_plus_damaging_missense",
-                        "separate_plof_and_missense_cols",
                     ],
                     "missense_threshold": ["revel_0p7"],
                     "weighting": ["unweighted_count", "inverse_af_weighted"],
-                    "top_k_genes": [500, "all"],
+                    "top_k_genes": [500],
                 }
+            )
+            raw.extend(
+                _cartesian(
+                    {
+                        "max_af": [0.01, 0.001],
+                        "functional_mask": [
+                            "plof_only",
+                            "plof_plus_damaging_missense",
+                        ],
+                        "missense_threshold": ["revel_0p7"],
+                        "weighting": ["inverse_af_weighted"],
+                        "top_k_genes": [2000],
+                    }
+                )
             )
             return _dedup_stage3_configs(raw)
         if preset == "full":
@@ -256,14 +278,14 @@ def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, An
             return _cartesian(
                 {
                     "max_depth": [3, 5],
-                    "learning_rate": [0.05],
+                    "learning_rate": [0.1],
                     "min_child_weight": [10],
                     "subsample": [0.8],
-                    "colsample_bytree": [0.5],
-                    "reg_lambda": [1.0, 10.0],
+                    "colsample_bytree": [0.2],
+                    "reg_lambda": [5.0],
                     "reg_alpha": [0.0],
                     "scale_pos_weight_mode": ["none", "sqrt"],
-                    "n_estimators": [400],
+                    "n_estimators": [150],
                 }
             )
         if preset == "full":

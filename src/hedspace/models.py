@@ -236,7 +236,7 @@ def fit_and_predict(
         from xgboost import XGBClassifier
 
         spw = _resolve_pos_weight(y_tr, str(hparams.get("scale_pos_weight_mode", "sqrt")))
-        early_stop = 30 if (X_va is not None and y_val is not None) else None
+        early_stop = 15 if (X_va is not None and y_val is not None) else None
         clf = XGBClassifier(
             n_estimators=int(hparams.get("n_estimators", 500)),
             max_depth=int(hparams.get("max_depth", 4)),
@@ -248,6 +248,7 @@ def fit_and_predict(
             reg_alpha=float(hparams.get("reg_alpha", 0.0)),
             scale_pos_weight=spw,
             tree_method="hist",
+            max_bin=64,
             eval_metric="aucpr",
             early_stopping_rounds=early_stop,
             n_jobs=-1,
