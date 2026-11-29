@@ -239,7 +239,7 @@ class TestPipelineSmoke(unittest.TestCase):
             exported = epr.export_paper_results(outputs_dir=out_dir, results_dir=res_dir, min_cell_size=20)
             self.assertIn("stage_model_comparison", exported)
             self.assertTrue(exported["stage_model_comparison"].exists())
-            comp_df = pd.read_csv(exported["stage_model_comparison"])
+            comp_df = pd.read_csv(exported["stage_model_comparison"], dtype={"stage": str})
             self.assertIn("grid_preset", comp_df.columns)
             self.assertIn("delta_pr_auc_vs_stage0_5", comp_df.columns)
             self.assertIn("0", set(comp_df["stage"].astype(str)))
