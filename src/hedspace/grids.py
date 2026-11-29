@@ -35,7 +35,7 @@ def get_representation_grid(stage: int | float | str, preset: str = "coarse") ->
     if abs(s_val - 0.0) < 1e-6:
         if preset == "smoke":
             return [{"n_pcs": 10, "include_ehr_utilization": False}]
-        if preset == "coarse":
+        if preset in ("coarse", "compact"):
             return _cartesian(
                 {"n_pcs": [5, 16], "include_ehr_utilization": [False]}
             )
@@ -48,7 +48,7 @@ def get_representation_grid(stage: int | float | str, preset: str = "coarse") ->
     if abs(s_val - 0.5) < 1e-6:
         if preset == "smoke":
             return [{"n_pcs": 10, "include_ehr_utilization": True}]
-        if preset == "coarse":
+        if preset in ("coarse", "compact"):
             return _cartesian(
                 {"n_pcs": [5, 16], "include_ehr_utilization": [True]}
             )
@@ -94,6 +94,15 @@ def get_representation_grid(stage: int | float | str, preset: str = "coarse") ->
                 }
             )
             return s1_grid
+        if preset == "compact":
+            return _cartesian(
+                {
+                    "ld_r2": [0.1, 0.2],
+                    "screening_method": ["train_fold_gwas_p"],
+                    "n_variants": [10, 25, 50, 100],
+                    "encoding": ["additive_012"],
+                }
+            )
         if preset == "full":
             return _cartesian(
                 {
@@ -127,6 +136,15 @@ def get_representation_grid(stage: int | float | str, preset: str = "coarse") ->
                     "consequence_scope": ["all_coding", "nonsynonymous_plus_lof"],
                     "aggregation": ["dosage_sum", "binary_carrier"],
                     "top_k_genes": [500, 2000],
+                    "transform": ["log1p"],
+                }
+            )
+        if preset == "compact":
+            return _cartesian(
+                {
+                    "consequence_scope": ["all_coding", "nonsynonymous_plus_lof"],
+                    "aggregation": ["dosage_sum", "binary_carrier"],
+                    "top_k_genes": [10, 25, 50, 100],
                     "transform": ["log1p"],
                 }
             )
@@ -187,6 +205,21 @@ def get_representation_grid(stage: int | float | str, preset: str = "coarse") ->
                 )
             )
             return _dedup_stage3_configs(raw)
+        if preset == "compact":
+            return _dedup_stage3_configs(
+                _cartesian(
+                    {
+                        "max_af": [0.01, 0.001, 0.0001],
+                        "functional_mask": [
+                            "plof_only",
+                            "plof_plus_damaging_missense",
+                        ],
+                        "missense_threshold": ["revel_0p7"],
+                        "weighting": ["inverse_af_weighted"],
+                        "top_k_genes": [10, 25, 50, 100],
+                    }
+                )
+            )
         if preset == "full":
             raw = _cartesian(
                 {
@@ -209,6 +242,8 @@ def get_representation_grid(stage: int | float | str, preset: str = "coarse") ->
 
 def get_model_grid(model_name: str, preset: str = "coarse") -> list[dict[str, Any]]:
     """Return list of model hyperparameter dicts for a classifier family."""
+    if preset == "compact":
+        preset = "coarse"
     if model_name == "logistic_regression":
         if preset == "smoke":
             return [{"penalty": "l2", "C": 0.1, "l1_ratio": None, "class_weight": "balanced"}]

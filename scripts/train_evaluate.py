@@ -198,8 +198,8 @@ def run_training_pipeline(
     """Execute nested CV grid search across outer folds and persist resumable artifacts."""
     import pandas as pd
 
-    eff_search_mode = ("factorized" if grid_preset == "coarse" else "cartesian") if search_mode == "auto" else search_mode
-    eff_inner_folds = (1 if grid_preset == "coarse" else 3) if inner_folds is None else int(inner_folds)
+    eff_search_mode = ("factorized" if grid_preset in ("coarse", "compact") else "cartesian") if search_mode == "auto" else search_mode
+    eff_inner_folds = (1 if grid_preset in ("coarse", "compact") else 3) if inner_folds is None else int(inner_folds)
     if eff_search_mode not in ("factorized", "cartesian"):
         raise ValueError(f"Unsupported search_mode: {eff_search_mode!r}")
     if eff_inner_folds < 1:
@@ -516,7 +516,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["standalone", "no_ehr", "plus_stage0", "plus_stage0_no_ehr", "plus_stage0_5"],
     )
     parser.add_argument("--model", default="all", choices=[*ALL_MODELS, "all"])
-    parser.add_argument("--grid-preset", default="coarse", choices=["smoke", "coarse", "full"])
+    parser.add_argument("--grid-preset", default="coarse", choices=["smoke", "coarse", "compact", "full"])
     parser.add_argument("--manifest", default="data/manifest_natural_prevalence.parquet")
     parser.add_argument("--splits", default="data/cv_splits_v1.parquet")
     parser.add_argument("--acaf-dir", default="data/stage1_acaf")

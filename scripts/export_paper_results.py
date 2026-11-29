@@ -162,31 +162,29 @@ def export_paper_results(
             )
         comp_rows.append(row)
 
+    def _baseline_val(table: dict[tuple[str, str], tuple[float, float]], row: Any, idx: int) -> float:
+        if row["permutation_check"]:
+            return float("nan")
+        key_exact = (str(row["model"]), str(row["grid_preset"]))
+        key_coarse = (str(row["model"]), "coarse")
+        if key_exact in table:
+            return table[key_exact][idx]
+        if key_coarse in table:
+            return table[key_coarse][idx]
+        return float("nan")
+
     comp_df = pd.DataFrame(comp_rows)
-    comp_df["delta_pr_auc_vs_stage0"] = [
-        (r["pr_auc_mean"] - stage0_baselines[(str(r["model"]), str(r["grid_preset"]))][0])
-        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_baselines)
-        else float("nan")
-        for _, r in comp_df.iterrows()
-    ]
-    comp_df["delta_roc_auc_vs_stage0"] = [
-        (r["roc_auc_mean"] - stage0_baselines[(str(r["model"]), str(r["grid_preset"]))][1])
-        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_baselines)
-        else float("nan")
-        for _, r in comp_df.iterrows()
-    ]
-    comp_df["delta_pr_auc_vs_stage0_5"] = [
-        (r["pr_auc_mean"] - stage0_5_baselines[(str(r["model"]), str(r["grid_preset"]))][0])
-        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_5_baselines)
-        else float("nan")
-        for _, r in comp_df.iterrows()
-    ]
-    comp_df["delta_roc_auc_vs_stage0_5"] = [
-        (r["roc_auc_mean"] - stage0_5_baselines[(str(r["model"]), str(r["grid_preset"]))][1])
-        if (not r["permutation_check"] and (str(r["model"]), str(r["grid_preset"])) in stage0_5_baselines)
-        else float("nan")
-        for _, r in comp_df.iterrows()
-    ]
+    comp_df["delta_pr_auc_vs_stage0"] = [_baseline_val(stage0_baselines, r, 0) for _, r in comp_df.iterrows()]
+    comp_df["delta_roc_auc_vs_stage0"] = [_baseline_val(stage0_baselines, r, 1) for _, r in comp_df.iterrows()]
+    comp_df["delta_pr_auc_vs_stage0_5"] = [_baseline_val(stage0_5_baselines, r, 0) for _, r in comp_df.iterrows()]
+    comp_df["delta_roc_auc_vs_stage0_5"] = [_baseline_val(stage0_5_baselines, r, 1) for _, r in comp_df.iterrows()]
+    for col, src_fn in (
+        ("delta_pr_auc_vs_stage0", lambda r: r["pr_auc_mean"]),
+        ("delta_roc_auc_vs_stage0", lambda r: r["roc_auc_mean"]),
+        ("delta_pr_auc_vs_stage0_5", lambda r: r["pr_auc_mean"]),
+        ("delta_roc_auc_vs_stage0_5", lambda r: r["roc_auc_mean"]),
+    ):
+        comp_df[col] = [src_fn(r) - b if not np.isnan(b) else float("nan") for (_, r), b in zip(comp_df.iterrows(), comp_df[col])]
 
     check_dataframe_aou_compliance(
         comp_df,
@@ -239,8 +237,8 @@ def export_paper_results(
             if rep_col not in gs_summary.columns:
                 continue
             sub = gs_summary[(gs_summary["stage"].astype(str) == str(stage_id)) & (~gs_summary["permutation_check"])].copy()
-            if "grid_preset" in sub.columns and (sub["grid_preset"] == "coarse").any():
-                sub = sub[sub["grid_preset"] == "coarse"]
+            if "grid_preset" in sub.columns and sub["grid_preset"].isin(["coarse", "compact"]).any():
+                sub = sub[sub["grid_preset"].isin(["coarse", "compact"])]
             if sub.empty:
                 continue
             sub["_x"] = sub[rep_col].astype(str)
@@ -254,6 +252,8 @@ def export_paper_results(
                     ax.plot(agg.index, agg.values, marker="o", label=str(mname))
                 else:
                     agg = grp.groupby("_x")["inner_pr_auc_mean"].max()
+                    ordered_idx = sorted(agg.index, key=lambda s: (0, int(float(s))) if str(s).replace(".", "", 1).isdigit() else (1, str(s)))
+                    agg = agg.reindex(ordered_idx)
                     ax.plot(range(len(agg)), agg.values, marker="o", label=str(mname))
                     ax.set_xticks(range(len(agg)))
                     ax.set_xticklabels(agg.index)

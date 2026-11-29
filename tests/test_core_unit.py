@@ -157,13 +157,13 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
 
     def test_grids_non_empty(self) -> None:
         for stage in (0, 0.5, 1, 2, 3):
-            for preset in ("smoke", "coarse", "full"):
+            for preset in ("smoke", "coarse", "compact", "full"):
                 self.assertGreater(len(get_representation_grid(stage, preset)), 0)
-        for preset in ("smoke", "coarse", "full"):
+        for preset in ("smoke", "coarse", "compact", "full"):
             self.assertTrue(all(not r["include_ehr_utilization"] for r in get_representation_grid(0, preset)))
             self.assertTrue(all(r["include_ehr_utilization"] for r in get_representation_grid(0.5, preset)))
         for model in ("logistic_regression", "random_forest", "xgboost", "mlp"):
-            for preset in ("smoke", "coarse", "full"):
+            for preset in ("smoke", "coarse", "compact", "full"):
                 self.assertGreater(len(get_model_grid(model, preset)), 0)
         # Verify narrowed MLP coarse grid has 4 fast configs
         self.assertEqual(len(get_model_grid("mlp", "coarse")), 4)
