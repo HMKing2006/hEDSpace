@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,26 @@ def _to_sparse_or_dense(X: np.ndarray | sparse.spmatrix) -> np.ndarray | sparse.
     if sparse.issparse(X):
         return X.tocsr().astype(np.float32, copy=False)
     return np.asarray(X, dtype=np.float32)
+
+
+class _XGBBoosterWrapper:
+    """Picklable scikit-learn-like wrapper around ``xgboost.Booster`` using fast ``xgb.DMatrix``."""
+
+    def __init__(self, booster: Any, best_iteration: int | None, nthread: int) -> None:
+        self.booster = booster
+        self.best_iteration = best_iteration
+        self.nthread = int(nthread)
+
+    def predict_proba(self, X: np.ndarray | sparse.spmatrix) -> np.ndarray:
+        import xgboost as xgb
+
+        dmat = xgb.DMatrix(_to_sparse_or_dense(X), nthread=self.nthread)
+        if self.best_iteration is not None:
+            p = self.booster.predict(dmat, iteration_range=(0, int(self.best_iteration) + 1))
+        else:
+            p = self.booster.predict(dmat)
+        p = np.asarray(p, dtype=np.float64)
+        return np.column_stack([1.0 - p, p])
 
 
 def _train_mlp(
@@ -233,35 +254,55 @@ def fit_and_predict(
         return clf, probs, imp
 
     if model_name == "xgboost":
-        from xgboost import XGBClassifier
+        import xgboost as xgb
 
         spw = _resolve_pos_weight(y_tr, str(hparams.get("scale_pos_weight_mode", "sqrt")))
-        early_stop = 15 if (X_va is not None and y_val is not None) else None
-        clf = XGBClassifier(
-            n_estimators=int(hparams.get("n_estimators", 500)),
-            max_depth=int(hparams.get("max_depth", 4)),
-            learning_rate=float(hparams.get("learning_rate", 0.05)),
-            min_child_weight=float(hparams.get("min_child_weight", 10)),
-            subsample=float(hparams.get("subsample", 0.8)),
-            colsample_bytree=float(hparams.get("colsample_bytree", 0.6)),
-            reg_lambda=float(hparams.get("reg_lambda", 1.0)),
-            reg_alpha=float(hparams.get("reg_alpha", 0.0)),
-            scale_pos_weight=spw,
-            tree_method="hist",
-            max_bin=64,
-            eval_metric="aucpr",
-            early_stopping_rounds=early_stop,
-            n_jobs=-1,
-            random_state=seed,
-        )
-        fit_kwargs: dict[str, Any] = {}
+        nthread = max(1, min(16, os.cpu_count() or 8))
+        n_estimators = int(hparams.get("n_estimators", 500))
+        dtrain = xgb.DMatrix(X_tr, label=y_tr, nthread=nthread)
+        evals: list[tuple[Any, str]] = []
         if X_va is not None and y_val is not None:
-            fit_kwargs["eval_set"] = [(X_va, np.asarray(y_val, dtype=np.int64))]
-            fit_kwargs["verbose"] = False
-        clf.fit(X_tr, y_tr, **fit_kwargs)
-        probs = clf.predict_proba(X_ev)[:, 1]
-        imp = np.asarray(clf.feature_importances_, dtype=np.float64)
-        return clf, probs, imp
+            dval = xgb.DMatrix(X_va, label=np.asarray(y_val, dtype=np.int64), nthread=nthread)
+            evals.append((dval, "val"))
+
+        params: dict[str, Any] = {
+            "objective": "binary:logistic",
+            "eval_metric": "aucpr",
+            "tree_method": "hist",
+            "max_bin": 64,
+            "max_depth": int(hparams.get("max_depth", 4)),
+            "eta": float(hparams.get("learning_rate", 0.05)),
+            "min_child_weight": float(hparams.get("min_child_weight", 10)),
+            "subsample": float(hparams.get("subsample", 0.8)),
+            "colsample_bytree": float(hparams.get("colsample_bytree", 0.6)),
+            "lambda": float(hparams.get("reg_lambda", 1.0)),
+            "alpha": float(hparams.get("reg_alpha", 0.0)),
+            "scale_pos_weight": spw,
+            "nthread": nthread,
+            "seed": int(seed),
+        }
+        booster = xgb.train(
+            params,
+            dtrain,
+            num_boost_round=n_estimators,
+            evals=evals,
+            early_stopping_rounds=(15 if evals else None),
+            verbose_eval=False,
+        )
+        best_iter = getattr(booster, "best_iteration", None) if evals else None
+        wrapper = _XGBBoosterWrapper(booster, best_iter, nthread=nthread)
+        probs = wrapper.predict_proba(X_ev)[:, 1]
+
+        imp = np.zeros(X_tr.shape[1], dtype=np.float64)
+        for feat_k, score_v in booster.get_score(importance_type="gain").items():
+            if feat_k.startswith("f") and feat_k[1:].isdigit():
+                f_idx = int(feat_k[1:])
+                if 0 <= f_idx < imp.shape[0]:
+                    imp[f_idx] = float(score_v)
+        total_imp = float(imp.sum())
+        if total_imp > 0.0:
+            imp /= total_imp
+        return wrapper, probs, imp
 
     if model_name == "mlp":
         model_obj, imp = _train_mlp(X_tr, y_tr, X_va, y_val, hparams, seed)
