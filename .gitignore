@@ -8,6 +8,7 @@ data/
 outputs/
 *.parquet
 *.csv
+!results/tables/*.csv
 *.tsv
 *.vcf*
 *.bed
