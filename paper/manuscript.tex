@@ -40,7 +40,7 @@ Hunter King$^{1,*}$\\
 \section{Introduction}
 Hypermobile Ehlers--Danlos syndrome (hEDS) is the most common connective-tissue disorder within the Ehlers--Danlos spectrum, yet unlike Mendelian subtypes driven by structural collagen or extracellular-matrix enzymes, its genetic architecture remains unresolved \citep{Malfait2017}. Population biobanks combining electronic health records (EHR) with short-read whole-genome sequencing (srWGS), such as the \emph{All of Us} Research Program \citep{AllOfUs2019,AllOfUs2024}, enable systematic screening across common polygenic variation, gene-level coding burdens, and rare loss-of-function alleles.
 
-Evaluating predictive genomics in rare biobank phenotypes (~0.1\% EHR prevalence) presents three severe methodological hazards. First, clinical encounter counts and total recorded conditions frequently reflect post-diagnostic healthcare utilization (reverse causality) rather than pre-morbid biological risk. Second, diagnosed hEDS cohorts exhibit marked female and European-ancestry enrichment, allowing unadjusted classifiers to achieve high overall ROC-AUC purely through demographic or population-structure proxies while failing under realistic clinical precision--recall trade-offs \citep{Saito2015}. Third, folding hundreds or thousands of candidate genetic features into cross-validation without strict outer-test isolation risks winner's curse overfitting.
+Evaluating predictive genomics in rare biobank phenotypes ($\sim$0.1\% EHR prevalence) presents three severe methodological hazards. First, clinical encounter counts and total recorded conditions frequently reflect post-diagnostic healthcare utilization (reverse causality) rather than pre-morbid biological risk. Second, diagnosed hEDS cohorts exhibit marked female and European-ancestry enrichment, allowing unadjusted classifiers to achieve high overall ROC-AUC purely through demographic or population-structure proxies while failing under realistic clinical precision--recall trade-offs \citep{Saito2015}. Third, folding hundreds or thousands of candidate genetic features into cross-validation without strict outer-test isolation risks winner's curse overfitting.
 
 Here, we report an end-to-end, nested cross-validated benchmark across 485,104 \emph{All of Us} Controlled Tier Dataset v9 (CDRv9) participants comparing four model families across a five-tier modeling ladder: a reverse-causality-free demographic/PC baseline (Stage 0), an EHR-augmented clinical baseline (Stage 0.5), LD-pruned common variants (Stage 1), all-frequency coding gene rollups (Stage 2), and rare deleterious exome gene burdens (Stage 3).
 
@@ -77,6 +77,7 @@ The primary metric was outer-fold mean PR-AUC with 95\% confidence intervals acr
 \caption{Cohort counts, feature dimensions, and experimental scope across CDRv9 modeling stages.}
 \label{tab:cohort}
 \small
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{@{}lrrl@{}}
 \toprule
 Dataset / Stage & $N_{\text{total}}$ & Cases ($N$) & Feature Dimensionality / Grid \\
@@ -90,7 +91,8 @@ Stage 1 (ACAF) & 485,104 & 555 & \texttt{coarse} 100--2,000; \texttt{compact} 10
 Stage 2 (Exome) & 485,104 & 555 & \texttt{coarse} 500--2,000; \texttt{compact} 10--100 \\
 Stage 3 (Rare) & 485,104 & 555 & \texttt{coarse} 500--2,000; \texttt{compact} 10--100 \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \section{Results}
@@ -105,6 +107,7 @@ Crucially, when Stage 0 predictions were evaluated on the 1:20 matched cohort (c
 \caption{Five-fold outer cross-validation performance of Stage 0 (no EHR) and Stage 0.5 (with EHR) baselines on natural-prevalence ($N = 485{,}104$), EUR, and 1:20 matched ($N = 11{,}655$) cohorts.}
 \label{tab:baselines}
 \small
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{@{}llccccccc@{}}
 \toprule
 Stage & Model (\texttt{coarse}) & PR-AUC (95\% CI) & ROC-AUC (95\% CI) & Brier & ECE & EUR PR / ROC & Matched PR / ROC \\
@@ -119,7 +122,8 @@ Stage 0.5 (\texttt{with\_ehr}) & MLP & 0.0469 [0.0386, 0.0553] & 0.9399 [0.9282,
 Stage 0.5 (\texttt{with\_ehr}) & XGBoost & 0.0442 [0.0282, 0.0602] & 0.9322 [0.9225, 0.9420] & 0.001121 & 0.000075 & 0.0490 / 0.9153 & 0.2160 / 0.8096 \\
 Stage 0.5 (\texttt{with\_ehr}) & Random Forest & 0.0426 [0.0342, 0.0510] & 0.9173 [0.8990, 0.9357] & 0.001121 & 0.000032 & 0.0466 / 0.9043 & 0.2257 / 0.7993 \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table*}
 
 \subsection{Stages 1--3 genomic evaluation and parsimonious \texttt{compact} grids}
@@ -137,6 +141,7 @@ In contrast, constraining genomic representations to 10--100 features (\texttt{c
 \caption{Stages 1--3 outer-test PR-AUC and ROC-AUC across \texttt{coarse}, \texttt{compact}, \texttt{plus\_stage0.5\_with\_ehr}, and \texttt{standalone} evaluations. Incremental $\Delta\text{PR}$ is computed against the matching model family in Stage 0 (\texttt{no\_ehr}).}
 \label{tab:stages}
 \small
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{@{}lllcccc@{}}
 \toprule
 Stage \& Mode & Preset & Model & PR-AUC (95\% CI) & ROC-AUC & $\Delta$PR vs.\ S0 & Matched PR / ROC \\
@@ -162,7 +167,8 @@ S3 \texttt{plus\_stage0\_no\_ehr} & \texttt{compact} & Logistic Reg. & 0.0066 [0
 S3 \texttt{plus\_stage0.5\_with\_ehr} & \texttt{coarse} & Logistic Reg. & 0.0390 [0.0273, 0.0506] & 0.9416 & $+0.0317$ & 0.2247 / 0.8136 \\
 S3 \texttt{standalone} & \texttt{coarse} & XGBoost & 0.0013 [0.0012, 0.0014] & 0.5087 & $-0.0044$ & 0.0518 / 0.5055 \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table*}
 
 \begin{figure}[!t]
@@ -196,6 +202,7 @@ Every label-permutation run across Stages 0, 0.5, and 1--3 collapsed cleanly to 
 \caption{Sensitivity and permutation sanity checks (\texttt{coarse} unless noted).}
 \label{tab:sanity}
 \small
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{@{}llccc@{}}
 \toprule
 Check / Model & Subset & Global PR / ROC & EUR ROC & Matched ROC \\
@@ -209,7 +216,8 @@ S2 LR (perm) & \texttt{plus\_S0} & 0.0011 / 0.4978 & 0.4983 & 0.5025 \\
 S3 XGB (\texttt{standalone}) & Rare & 0.0013 / 0.5087 & 0.5051 & 0.5055 \\
 S3 LR (perm) & \texttt{plus\_S0} & 0.0011 / 0.4735 & 0.4884 & 0.5121 \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \section{Discussion}
@@ -217,7 +225,7 @@ By decomposing prediction into reverse-causality-free covariates (Stage 0), clin
 
 Methodologically, three findings inform future biobank genomics pipelines. First, parsimonious feature caps (\texttt{compact}, 10--100 features) consistently protected linear and neural models from high-dimensional variance compared with 500--2,000-feature blocks. Second, when strong covariates coexist with sparse noisy genetic blocks (\texttt{plus\_stage0.5\_with\_ehr}), tree ensembles (\texttt{random\_forest}, \texttt{xgboost}) resisted covariate dilution better than penalized linear or neural models. Third, even fold-internal outer-train GWAS ranking causes severe inner-CV optimism (PR-AUC $\approx 0.60$) when inner validation splits overlap the screened outer training pool, underscoring the necessity of completely untouched outer test folds and matched sensitivity cohorts.
 
-Several limitations guide next-generation modeling. First, with 555 cases, genome-wide single-variant or pairwise gene interaction searches ($>10^8$ pairs) lack power for modest polygenic or oligogenic effect sizes. Second, our clean control pool excluded diagnosed hypermobility disorders, yet undiagnosed cases or phenotypically heterogeneous hEDS subgroups may attenuate effect estimates. Future work targeting high-risk gene combinations should compress exome burdens into biologically curated connective-tissue and matrisome pathways (~50--200 features), use covariate-adjusted screening or Stage 0 log-odds offsets inside 1:20 matched or \texttt{EUR}-restricted cohorts, and apply interpretable interaction architectures such as Explainable Boosting Machines, hierarchical pairwise interaction regression, or stability-selected shallow rule ensembles.
+Several limitations guide next-generation modeling. First, with 555 cases, genome-wide single-variant or pairwise gene interaction searches ($>10^8$ pairs) lack power for modest polygenic or oligogenic effect sizes. Second, our clean control pool excluded diagnosed hypermobility disorders, yet undiagnosed cases or phenotypically heterogeneous hEDS subgroups may attenuate effect estimates. Future work targeting high-risk gene combinations should compress exome burdens into biologically curated connective-tissue and matrisome pathways ($\sim$50--200 features), use covariate-adjusted screening or Stage 0 log-odds offsets inside 1:20 matched or \texttt{EUR}-restricted cohorts, and apply interpretable interaction architectures such as Explainable Boosting Machines, hierarchical pairwise interaction regression, or stability-selected shallow rule ensembles.
 
 \section*{Acknowledgements}
 We gratefully acknowledge \emph{All of Us} participants for their contributions, without whom this research would not have been possible. We also thank the National Institutes of Health's \emph{All of Us} Research Program for making available the participant data examined in this study.
