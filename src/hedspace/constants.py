@@ -50,6 +50,42 @@ HSD_STANDARD_CONCEPT_IDS: tuple[int, ...] = (
 )
 HSD_NAME_REGEX = r"(hypermobility spectrum|benign.*hypermobil|generalized.*joint hypermobil|familial articular hypermobil)"
 
+# Option 1: High-specificity structural & connective-tissue mimic exclusions (controls only)
+OPTION1_CONTROL_EXCLUSION_RULES: dict[str, dict[str, object]] = {
+    "opt1_unspec_ctd": {
+        "icd10_prefixes": ("M35.8", "M35.9", "Q79.8", "Q79.9"),
+        "name_regex": r"(unspecified.*connective tissue|systemic involvement of connective tissue|hereditary.*connective tissue)",
+    },
+    "opt1_joint_instability": {
+        "icd10_prefixes": ("M24.4", "M25.3"),
+        "name_regex": r"(recurrent dislocation|recurrent subluxation|habitual dislocation|chronic instability of|joint instability)",
+    },
+    "opt1_mvp": {
+        "icd10_prefixes": ("I34.1",),
+        "name_regex": r"mitral valve prolapse",
+    },
+}
+
+# Option 2: Multi-domain hEDS comorbidity cluster domains (controls excluded if >= opt2_min_domains)
+OPTION2_COMORBIDITY_DOMAINS: dict[str, dict[str, object]] = {
+    "opt2_msk_pain": {
+        "icd10_prefixes": ("M79.7", "M26.6", "M24.4", "M25.3"),
+        "name_regex": r"(fibromyalgia|temporomandibular joint|chronic widespread pain|recurrent dislocation|joint instability)",
+    },
+    "opt2_autonomic": {
+        "icd10_prefixes": ("G90.A", "G90.8", "G90.9", "I95.1"),
+        "name_regex": r"(postural orthostatic tachycardia|orthostatic hypotension|dysautonomia|orthostatic intolerance)",
+    },
+    "opt2_mast_allergic": {
+        "icd10_prefixes": ("D89.4", "L50.1", "L50.8", "L50.9"),
+        "name_regex": r"(mast cell activation|idiopathic urticaria|chronic.*urticaria|mastocytosis)",
+    },
+    "opt2_gi_pelvic": {
+        "icd10_prefixes": ("K31.84", "N81"),
+        "name_regex": r"(gastroparesis|pelvic organ prolapse|uterovaginal prolapse|rectocele|cystocele|enterocele|intestinal pseudo-obstruction)",
+    },
+}
+
 # Column names prohibited in Git-tracked summary tables
 PROHIBITED_ID_COLUMNS: frozenset[str] = frozenset(
     {"person_id", "sample_id", "research_id", "participant_id", "s"}

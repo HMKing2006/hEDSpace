@@ -19,6 +19,7 @@ if str(SRC_DIR) not in sys.path:
 
 from hedspace.compliance import check_dataframe_aou_compliance, collapse_small_counts
 from hedspace.constants import (
+    AOU_MIN_CELL_SIZE,
     CUTIS_LAXA_PARENT_CONCEPT_ID,
     DEFAULT_CDR_DATASET,
     DEFAULT_GCP_PROJECT,
@@ -28,6 +29,8 @@ from hedspace.constants import (
     HSD_STANDARD_CONCEPT_IDS,
     MONOGENIC_CTD_EXCLUSION_CONCEPTS,
     MONOGENIC_EDS_ICD10_PREFIXES,
+    OPTION1_CONTROL_EXCLUSION_RULES,
+    OPTION2_COMORBIDITY_DOMAINS,
 )
 from hedspace.splits import create_or_load_splits
 
@@ -117,6 +120,35 @@ def build_cohort_sql(
         else ""
     )
 
+    all_ctrl_rules: dict[str, dict[str, Any]] = {
+        **OPTION1_CONTROL_EXCLUSION_RULES,
+        **OPTION2_COMORBIDITY_DOMAINS,
+    }
+    std_rule_unions = "\n    UNION ALL\n    ".join(
+        f"SELECT concept_id, '{rname}' AS rule_name FROM `{cdr}.concept` "
+        f"WHERE standard_concept = 'S' AND domain_id = 'Condition' "
+        f"AND REGEXP_CONTAINS(LOWER(concept_name), r'{spec['name_regex']}')"
+        for rname, spec in all_ctrl_rules.items()
+    )
+    src_rule_unions = "\n    UNION ALL\n    ".join(
+        f"SELECT concept_id, '{rname}' AS rule_name FROM `{cdr}.concept` "
+        f"WHERE vocabulary_id = 'ICD10CM' AND ("
+        + " OR ".join(f"concept_code LIKE '{pfx}%'" for pfx in spec["icd10_prefixes"])
+        + ")"
+        for rname, spec in all_ctrl_rules.items()
+    )
+    rule_max_exprs = ",\n        ".join(
+        f"MAX(CASE WHEN rule_name = '{rname}' THEN 1 ELSE 0 END) AS has_{rname}"
+        for rname in all_ctrl_rules
+    )
+    rule_select_exprs = ",\n    ".join(
+        f"COALESCE(crf.has_{rname}, 0) AS has_{rname}"
+        for rname in all_ctrl_rules
+    )
+    opt2_sum_expr = " + ".join(
+        f"COALESCE(crf.has_{rname}, 0)" for rname in OPTION2_COMORBIDITY_DOMAINS
+    )
+
     return f"""
 WITH heds_concepts AS (
     SELECT DISTINCT descendant_concept_id AS concept_id
@@ -145,6 +177,28 @@ hsd_concepts AS (
     FROM `{cdr}.concept`
     WHERE concept_id IN ({hsd_csv})
        OR REGEXP_CONTAINS(LOWER(concept_name), r'{HSD_NAME_REGEX}')
+),
+ctrl_rule_std_concepts AS (
+    {std_rule_unions}
+),
+ctrl_rule_src_concepts AS (
+    {src_rule_unions}
+),
+ctrl_rule_hits AS (
+    SELECT DISTINCT co.person_id, sc.rule_name
+    FROM `{cdr}.condition_occurrence` co
+    JOIN ctrl_rule_std_concepts sc ON co.condition_concept_id = sc.concept_id
+    UNION DISTINCT
+    SELECT DISTINCT co.person_id, rc.rule_name
+    FROM `{cdr}.condition_occurrence` co
+    JOIN ctrl_rule_src_concepts rc ON co.condition_source_concept_id = rc.concept_id
+),
+ctrl_rule_flags AS (
+    SELECT
+        person_id,
+        {rule_max_exprs}
+    FROM ctrl_rule_hits
+    GROUP BY person_id
 ),
 monogenic_persons AS (
     SELECT DISTINCT co.person_id
@@ -187,17 +241,117 @@ SELECT
     CASE WHEN mp.person_id IS NOT NULL THEN 1 ELSE 0 END AS has_monogenic_ctd,
     COALESCE(cf.has_generic_eds, 0) AS has_generic_eds,
     COALESCE(cf.has_hsd, 0) AS has_hsd,
+    {rule_select_exprs},
+    ({opt2_sum_expr}) AS opt2_domain_count,
     COALESCE(vs.n_visits, 0) AS n_visits,
     COALESCE(cf.n_conditions, 0) AS n_conditions,
     COALESCE(os.ehr_span_years, 0.0) AS ehr_span_years
 FROM `{cdr}.person` p
 LEFT JOIN `{cdr}.concept` sex_c ON p.sex_at_birth_concept_id = sex_c.concept_id
 LEFT JOIN cond_flags cf ON p.person_id = cf.person_id
+LEFT JOIN ctrl_rule_flags crf ON p.person_id = crf.person_id
 LEFT JOIN monogenic_persons mp ON p.person_id = mp.person_id
 LEFT JOIN visit_stats vs ON p.person_id = vs.person_id
 LEFT JOIN obs_span os ON p.person_id = os.person_id
 WHERE COALESCE(vs.n_visits, 0) > 0 OR COALESCE(cf.n_conditions, 0) > 0
 """.strip()
+
+
+def apply_control_exclusions(
+    df: Any,
+    *,
+    exclude_hsd: bool = True,
+    exclude_opt1_mimics: bool = True,
+    exclude_opt1_mvp: bool = True,
+    opt2_min_domains: int = 3,
+) -> tuple[Any, Any]:
+    """Return boolean masks ``(is_case, is_ctrl)`` applying Option 1 + Option 2 strictly to controls."""
+    is_case = (df["has_heds"] == 1) & (df["has_monogenic_ctd"] == 0)
+    is_ctrl = (
+        (df["has_heds"] == 0)
+        & (df["has_monogenic_ctd"] == 0)
+        & (df["has_generic_eds"] == 0)
+    )
+    if exclude_hsd:
+        is_ctrl = is_ctrl & (df["has_hsd"] == 0)
+    if exclude_opt1_mimics:
+        for col in ("has_opt1_unspec_ctd", "has_opt1_joint_instability"):
+            if col in df.columns:
+                is_ctrl = is_ctrl & (df[col] == 0)
+    if exclude_opt1_mvp and "has_opt1_mvp" in df.columns:
+        is_ctrl = is_ctrl & (df["has_opt1_mvp"] == 0)
+    if opt2_min_domains > 0:
+        if "opt2_domain_count" in df.columns:
+            dom_cnt = df["opt2_domain_count"]
+        else:
+            dom_cols = [f"has_{k}" for k in OPTION2_COMORBIDITY_DOMAINS if f"has_{k}" in df.columns]
+            dom_cnt = sum((df[c] > 0).astype(int) for c in dom_cols) if dom_cols else 0
+        is_ctrl = is_ctrl & (dom_cnt < int(opt2_min_domains))
+    return is_case, is_ctrl
+
+
+def summarize_control_exclusion_audit(
+    df: Any,
+    *,
+    exclude_hsd: bool = True,
+    min_cell_size: int = AOU_MIN_CELL_SIZE,
+) -> list[dict[str, Any]]:
+    """Compute AoU-compliant aggregate counts of baseline controls removed by Option 1 + 2 rules."""
+    _, base_ctrl_mask = apply_control_exclusions(
+        df,
+        exclude_hsd=exclude_hsd,
+        exclude_opt1_mimics=False,
+        exclude_opt1_mvp=False,
+        opt2_min_domains=0,
+    )
+    ctrl_df = df[base_ctrl_mask]
+    n_base = int(len(ctrl_df))
+
+    def _safe_count(n: int) -> int | str:
+        return n if n >= min_cell_size else f"<{min_cell_size}"
+
+    def _row(rule: str, mask: Any) -> dict[str, Any]:
+        n_rem = int(np.asarray(mask, dtype=bool).sum())
+        n_keep = n_base - n_rem
+        pct = round(100.0 * n_rem / n_base, 3) if n_base > 0 and n_rem >= min_cell_size else None
+        return {
+            "rule": rule,
+            "n_removed": _safe_count(n_rem),
+            "pct_removed": pct if pct is not None else f"<{min_cell_size}",
+            "n_remaining": _safe_count(n_keep),
+        }
+
+    opt1_unspec = ctrl_df["has_opt1_unspec_ctd"] == 1
+    opt1_instab = ctrl_df["has_opt1_joint_instability"] == 1
+    opt1_mvp = ctrl_df["has_opt1_mvp"] == 1
+    opt1_no_mvp = opt1_unspec | opt1_instab
+    opt1_with_mvp = opt1_no_mvp | opt1_mvp
+
+    dom_cnt = ctrl_df["opt2_domain_count"]
+    opt2_ge2 = dom_cnt >= 2
+    opt2_ge3 = dom_cnt >= 3
+    opt2_eq4 = dom_cnt >= 4
+
+    rows = [
+        {"rule": "baseline_controls", "n_removed": 0, "pct_removed": 0.0, "n_remaining": _safe_count(n_base)},
+        _row("opt1_unspec_ctd (M35.8/9, Q79.8/9)", opt1_unspec),
+        _row("opt1_joint_instability (M24.4, M25.3)", opt1_instab),
+        _row("opt1_mvp (I34.1)", opt1_mvp),
+        _row("opt1_any_without_mvp", opt1_no_mvp),
+        _row("opt1_any_with_mvp", opt1_with_mvp),
+        _row("opt2_domain_msk_pain", ctrl_df["has_opt2_msk_pain"] == 1),
+        _row("opt2_domain_autonomic", ctrl_df["has_opt2_autonomic"] == 1),
+        _row("opt2_domain_mast_allergic", ctrl_df["has_opt2_mast_allergic"] == 1),
+        _row("opt2_domain_gi_pelvic", ctrl_df["has_opt2_gi_pelvic"] == 1),
+        _row("opt2_cluster_ge_2_domains", opt2_ge2),
+        _row("opt2_cluster_ge_3_domains", opt2_ge3),
+        _row("opt2_cluster_4_domains", opt2_eq4),
+        _row("combined_opt1_no_mvp_plus_opt2_ge3", opt1_no_mvp | opt2_ge3),
+        _row("combined_opt1_with_mvp_plus_opt2_ge3", opt1_with_mvp | opt2_ge3),
+        _row("combined_opt1_no_mvp_plus_opt2_ge2", opt1_no_mvp | opt2_ge2),
+        _row("combined_opt1_with_mvp_plus_opt2_ge2", opt1_with_mvp | opt2_ge2),
+    ]
+    return rows
 
 
 def prune_related_samples(
@@ -362,12 +516,39 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dataset", type=dataset_id_type, default=os.getenv("WORKSPACE_CDR", DEFAULT_CDR_DATASET))
     parser.add_argument("--check-env", action="store_true", help="Metadata-only BigQuery table check.")
     parser.add_argument("--audit-concepts", action="store_true", help="Vocabulary-only concept check.")
+    parser.add_argument(
+        "--audit-control-exclusions",
+        action="store_true",
+        help="Print AoU-compliant aggregate counts of baseline controls removed by Option 1 + 2 rules.",
+    )
     parser.add_argument("--ancestry-tsv", help="Path/GCS URI to CDRv9 ancestry_preds.tsv")
     parser.add_argument("--wgs-samples-tsv", help="Path/GCS URI to srWGS sample list TSV")
     parser.add_argument("--flagged-samples-tsv", help="Path/GCS URI to QC-flagged sample list TSV")
     parser.add_argument("--relatedness-tsv", help="Path/GCS URI to pairwise kinship TSV")
     parser.add_argument("--out-dir", default="data", help="Cloud-only output directory for manifests")
     parser.add_argument("--exclude-hsd-from-controls", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--exclude-opt1-mimics",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Exclude controls with unspecified CTDs or recurrent joint dislocation/instability (Option 1).",
+    )
+    parser.add_argument(
+        "--exclude-opt1-mvp",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Exclude controls with mitral valve prolapse I34.1 (Option 1 structural flag).",
+    )
+    parser.add_argument(
+        "--opt2-min-domains",
+        type=int,
+        default=3,
+        help="Exclude controls matching >= this many Option 2 hEDS comorbidity domains (0 disables).",
+    )
+    parser.add_argument(
+        "--reuse-splits",
+        help="Optional path to an existing cv_splits parquet to subset/preserve fold assignments.",
+    )
     parser.add_argument("--max-matched-ratio", type=int, default=20)
     parser.add_argument("--seed", type=int, default=20261128)
     return parser.parse_args(argv)
@@ -390,16 +571,19 @@ def main(argv: list[str] | None = None) -> None:
         print(df.to_string(index=False))
         return
 
-    if not args.ancestry_tsv:
+    if not args.ancestry_tsv and not args.audit_control_exclusions:
         raise SystemExit("--ancestry-tsv is required when building manifests.")
 
     print("Querying BigQuery EHR cohort...", flush=True)
     ehr_df = client.query(build_cohort_sql(args.dataset)).to_dataframe()
     ehr_df["person_id"] = ehr_df["person_id"].astype(str)
 
-    print("Loading ancestry/PC table...", flush=True)
-    anc_df = _load_ancestry_table(args.ancestry_tsv)
-    merged = ehr_df.merge(anc_df, on="person_id", how="inner")
+    if args.ancestry_tsv:
+        print("Loading ancestry/PC table...", flush=True)
+        anc_df = _load_ancestry_table(args.ancestry_tsv)
+        merged = ehr_df.merge(anc_df, on="person_id", how="inner")
+    else:
+        merged = ehr_df
 
     if args.wgs_samples_tsv:
         wgs_ids = _load_id_set(args.wgs_samples_tsv)
@@ -409,11 +593,41 @@ def main(argv: list[str] | None = None) -> None:
         flagged = _load_id_set(args.flagged_samples_tsv)
         merged = merged[~merged["person_id"].isin(flagged)].copy()
 
-    # Define strict hEDS cases vs. eligible controls (excluding monogenic CTDs from both)
-    is_case_series = (merged["has_heds"] == 1) & (merged["has_monogenic_ctd"] == 0)
-    is_ctrl_series = (merged["has_heds"] == 0) & (merged["has_monogenic_ctd"] == 0) & (merged["has_generic_eds"] == 0)
-    if args.exclude_hsd_from_controls:
-        is_ctrl_series = is_ctrl_series & (merged["has_hsd"] == 0)
+    if args.audit_control_exclusions:
+        audit_df = merged.copy()
+        if args.relatedness_tsv:
+            print("Applying baseline kinship pruning before control-exclusion audit...", flush=True)
+            base_case, base_ctrl = apply_control_exclusions(
+                audit_df,
+                exclude_hsd=args.exclude_hsd_from_controls,
+                exclude_opt1_mimics=False,
+                exclude_opt1_mvp=False,
+                opt2_min_domains=0,
+            )
+            audit_df = audit_df[base_case | base_ctrl].copy()
+            audit_df["label"] = np.where(base_case.loc[audit_df.index], 1, 0)
+            pairs = _load_related_pairs(args.relatedness_tsv)
+            case_map = dict(zip(audit_df["person_id"], audit_df["label"] == 1))
+            kept = prune_related_samples(audit_df["person_id"].tolist(), case_map, pairs)
+            audit_df = audit_df[audit_df["person_id"].isin(kept)].copy()
+
+        import pandas as pd
+
+        audit_rows = summarize_control_exclusion_audit(
+            audit_df, exclude_hsd=args.exclude_hsd_from_controls
+        )
+        print("\n=== Option 1 + Option 2 Control Exclusion Audit (AoU-compliant >= 20) ===")
+        print(pd.DataFrame(audit_rows).to_string(index=False))
+        return
+
+    # Define strict hEDS cases vs. eligible controls (Option 1 + Option 2 applied strictly to controls)
+    is_case_series, is_ctrl_series = apply_control_exclusions(
+        merged,
+        exclude_hsd=args.exclude_hsd_from_controls,
+        exclude_opt1_mimics=args.exclude_opt1_mimics,
+        exclude_opt1_mvp=args.exclude_opt1_mvp,
+        opt2_min_domains=args.opt2_min_domains,
+    )
 
     eligible = merged[is_case_series | is_ctrl_series].copy()
     eligible["label"] = np.where((eligible["has_heds"] == 1) & (eligible["has_monogenic_ctd"] == 0), 1, 0)
@@ -436,7 +650,19 @@ def main(argv: list[str] | None = None) -> None:
     matched.to_parquet(matched_path, index=False)
 
     splits_path = out_dir / "cv_splits_v1.parquet"
-    create_or_load_splits(eligible, splits_path, n_outer=5, n_inner=3, seed=args.seed)
+    if args.reuse_splits:
+        import pandas as pd
+
+        prev_splits = pd.read_parquet(args.reuse_splits)
+        prev_splits["person_id"] = prev_splits["person_id"].astype(str)
+        subset_splits = prev_splits[prev_splits["person_id"].isin(set(eligible["person_id"]))].copy()
+        if len(subset_splits) != len(eligible):
+            raise ValueError(
+                f"--reuse-splits covered {len(subset_splits)}/{len(eligible)} eligible participants."
+            )
+        subset_splits.to_parquet(splits_path, index=False)
+    else:
+        create_or_load_splits(eligible, splits_path, n_outer=5, n_inner=3, seed=args.seed)
 
     # Print strictly AoU-compliant aggregate summary
     n_cases = int((eligible["label"] == 1).sum())

@@ -179,6 +179,71 @@ class TestScreeningGridsAndCohortSql(unittest.TestCase):
         monogenic_block = sql.split("monogenic_concepts AS (")[1].split("generic_eds_concepts AS (")[0]
         self.assertNotIn("79145", monogenic_block)
 
+        # Ensure Option 1 + Option 2 control-exclusion flags and ICD-10 prefixes are present
+        for token in (
+            "has_opt1_unspec_ctd",
+            "has_opt1_joint_instability",
+            "has_opt1_mvp",
+            "has_opt2_msk_pain",
+            "has_opt2_autonomic",
+            "has_opt2_mast_allergic",
+            "has_opt2_gi_pelvic",
+            "opt2_domain_count",
+            "M35.9",
+            "M24.4",
+            "I34.1",
+            "G90.A",
+            "K31.84",
+        ):
+            self.assertIn(token, sql)
+
+        # Verify apply_control_exclusions never drops hEDS cases and filters controls accurately
+        import pandas as pd
+
+        toy = pd.DataFrame(
+            [
+                # hEDS case with MVP + 3 comorbidity domains -> MUST remain a case
+                {
+                    "has_heds": 1, "has_monogenic_ctd": 0, "has_generic_eds": 0, "has_hsd": 0,
+                    "has_opt1_unspec_ctd": 0, "has_opt1_joint_instability": 1, "has_opt1_mvp": 1,
+                    "has_opt2_msk_pain": 1, "has_opt2_autonomic": 1, "has_opt2_mast_allergic": 1,
+                    "has_opt2_gi_pelvic": 0, "opt2_domain_count": 3,
+                },
+                # Clean control -> kept
+                {
+                    "has_heds": 0, "has_monogenic_ctd": 0, "has_generic_eds": 0, "has_hsd": 0,
+                    "has_opt1_unspec_ctd": 0, "has_opt1_joint_instability": 0, "has_opt1_mvp": 0,
+                    "has_opt2_msk_pain": 1, "has_opt2_autonomic": 0, "has_opt2_mast_allergic": 0,
+                    "has_opt2_gi_pelvic": 0, "opt2_domain_count": 1,
+                },
+                # Control with Option 1 joint instability -> excluded
+                {
+                    "has_heds": 0, "has_monogenic_ctd": 0, "has_generic_eds": 0, "has_hsd": 0,
+                    "has_opt1_unspec_ctd": 0, "has_opt1_joint_instability": 1, "has_opt1_mvp": 0,
+                    "has_opt2_msk_pain": 1, "has_opt2_autonomic": 0, "has_opt2_mast_allergic": 0,
+                    "has_opt2_gi_pelvic": 0, "opt2_domain_count": 1,
+                },
+                # Control with 3 Option 2 comorbidity domains -> excluded at opt2_min_domains=3
+                {
+                    "has_heds": 0, "has_monogenic_ctd": 0, "has_generic_eds": 0, "has_hsd": 0,
+                    "has_opt1_unspec_ctd": 0, "has_opt1_joint_instability": 0, "has_opt1_mvp": 0,
+                    "has_opt2_msk_pain": 1, "has_opt2_autonomic": 1, "has_opt2_mast_allergic": 1,
+                    "has_opt2_gi_pelvic": 0, "opt2_domain_count": 3,
+                },
+            ]
+        )
+        is_case, is_ctrl = bcm.apply_control_exclusions(
+            toy, exclude_hsd=True, exclude_opt1_mimics=True, exclude_opt1_mvp=True, opt2_min_domains=3
+        )
+        self.assertEqual(list(is_case), [True, False, False, False])
+        self.assertEqual(list(is_ctrl), [False, True, False, False])
+
+        # Audit suppresses < 20 counts cleanly
+        audit_rows = bcm.summarize_control_exclusion_audit(toy, min_cell_size=20)
+        by_rule = {r["rule"]: r for r in audit_rows}
+        self.assertEqual(by_rule["opt1_joint_instability (M24.4, M25.3)"]["n_removed"], "<20")
+        self.assertEqual(by_rule["opt2_cluster_ge_3_domains"]["n_removed"], "<20")
+
         kept = bcm.prune_related_samples(
             sample_ids=["case1", "ctrl1", "ctrl2", "ctrl3"],
             is_case={"case1": True, "ctrl1": False, "ctrl2": False, "ctrl3": False},
