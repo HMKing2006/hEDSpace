@@ -632,7 +632,21 @@ def main(argv: list[str] | None = None) -> None:
     eligible = merged[is_case_series | is_ctrl_series].copy()
     eligible["label"] = np.where((eligible["has_heds"] == 1) & (eligible["has_monogenic_ctd"] == 0), 1, 0)
 
-    if args.relatedness_tsv:
+    prev_splits = None
+    if args.reuse_splits:
+        import pandas as pd
+
+        prev_splits = pd.read_parquet(args.reuse_splits)
+        prev_splits["person_id"] = prev_splits["person_id"].astype(str)
+        allowed_ids = set(prev_splits["person_id"])
+        before_n = len(eligible)
+        eligible = eligible[eligible["person_id"].isin(allowed_ids)].copy()
+        print(
+            f"--reuse-splits restricted eligible cohort to {len(eligible)}/{before_n} "
+            f"baseline-pruned participants (preserving exact outer folds & cached matrix alignment).",
+            flush=True,
+        )
+    elif args.relatedness_tsv:
         print("Pruning related individuals...", flush=True)
         pairs = _load_related_pairs(args.relatedness_tsv)
         case_map = dict(zip(eligible["person_id"], eligible["label"] == 1))
@@ -650,11 +664,7 @@ def main(argv: list[str] | None = None) -> None:
     matched.to_parquet(matched_path, index=False)
 
     splits_path = out_dir / "cv_splits_v1.parquet"
-    if args.reuse_splits:
-        import pandas as pd
-
-        prev_splits = pd.read_parquet(args.reuse_splits)
-        prev_splits["person_id"] = prev_splits["person_id"].astype(str)
+    if prev_splits is not None:
         subset_splits = prev_splits[prev_splits["person_id"].isin(set(eligible["person_id"]))].copy()
         if len(subset_splits) != len(eligible):
             raise ValueError(
