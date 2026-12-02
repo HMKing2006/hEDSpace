@@ -60,10 +60,10 @@ def parse_sv_info_field(info_str: str) -> dict[str, str]:
     return out
 
 
-def extract_sv_metadata(vcf_gz_path: Path) -> dict[str, dict[str, Any]]:
-    """Read PASS SV site metadata via ``bcftools view -G -H`` (strips genotype columns in C)."""
+def extract_sv_metadata(vcf_gz_path: Path, threads: int = 4) -> dict[str, dict[str, Any]]:
+    """Read PASS and MULTIALLELIC SV site metadata via ``bcftools view -G -H``."""
     meta: dict[str, dict[str, Any]] = {}
-    cmd = ["bcftools", "view", "-G", "-H", "-f", "PASS,.", str(vcf_gz_path)]
+    cmd = ["bcftools", "view", "--threads", str(threads), "-G", "-H", "-f", "PASS,.,MULTIALLELIC", str(vcf_gz_path)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert proc.stdout is not None
     for line in proc.stdout:
@@ -71,7 +71,7 @@ def extract_sv_metadata(vcf_gz_path: Path) -> dict[str, dict[str, Any]]:
         if len(parts) < 8:
             continue
         chrom, pos_s, vid, _ref, _alt, _qual, flt, info_s = parts[:8]
-        if flt not in ("PASS", "."):
+        if flt not in ("PASS", ".", "MULTIALLELIC"):
             continue
         info = parse_sv_info_field(info_s)
         svtype = info.get("SVTYPE", "UNK")
@@ -174,8 +174,8 @@ def safe_count(n: int, min_cell: int = AOU_MIN_CELL_SIZE) -> int | str:
     return int(n) if int(n) >= min_cell else f"<{min_cell}"
 
 
-def write_plink_inputs(manifest_df: Any, work_dir: Path, prefix: str) -> tuple[Path, Path, Path]:
-    """Write PLINK 2 --keep, --pheno, and --covar files (age_years, sex_binary, PC1..PC10)."""
+def write_plink_inputs(manifest_df: Any, work_dir: Path, prefix: str, n_pcs: int = 5) -> tuple[Path, Path, Path]:
+    """Write PLINK 2 --keep, --pheno, and --covar files (age_years, sex_binary, PC1..PCk)."""
     import pandas as pd
 
     df = manifest_df.copy()
@@ -183,7 +183,7 @@ def write_plink_inputs(manifest_df: Any, work_dir: Path, prefix: str) -> tuple[P
     # PLINK 2 binary phenotype: 1=control, 2=case
     df["PHENO"] = np.where(df["label"].astype(int) == 1, 2, 1)
     df["SEX_F"] = (df["sex_at_birth"].astype(str).str.lower() == "female").astype(float)
-    cov_cols = ["age_years", "SEX_F"] + [f"pc_{i}" for i in range(1, 11) if f"pc_{i}" in df.columns]
+    cov_cols = ["age_years", "SEX_F"] + [f"pc_{i}" for i in range(1, n_pcs + 1) if f"pc_{i}" in df.columns]
     for c in cov_cols:
         med = float(pd.to_numeric(df[c], errors="coerce").median())
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(med)
@@ -202,8 +202,9 @@ def run_mcnv_scan_on_vcf(
     vcf_gz_path: Path,
     matched_df: Any,
     meta: dict[str, dict[str, Any]],
-    min_nonref: int = 20,
+    min_nonref: int = 10,
     max_missing_rate: float = 0.05,
+    n_pcs: int = 5,
 ) -> list[dict[str, Any]]:
     """Scan multiallelic CNV sites (SVTYPE=CNV, FORMAT/CN) using covariate-adjusted logistic regression."""
     # Read VCF sample header to align matched samples
@@ -225,16 +226,16 @@ def run_mcnv_scan_on_vcf(
     sex_f = (sub_df["sex_at_birth"].astype(str).str.lower() == "female").to_numpy(dtype=np.float64)
     age = sub_df["age_years"].to_numpy(dtype=np.float64)
     age = np.where(np.isfinite(age), age, np.nanmedian(age))
-    pcs = [sub_df[f"pc_{i}"].to_numpy(dtype=np.float64) for i in range(1, 11) if f"pc_{i}" in sub_df.columns]
+    pcs = [sub_df[f"pc_{i}"].to_numpy(dtype=np.float64) for i in range(1, n_pcs + 1) if f"pc_{i}" in sub_df.columns]
     X_cov = np.column_stack([age, sex_f] + pcs)
     # Standardize covariates for stable GLM convergence
     cov_std = X_cov.std(axis=0)
     cov_std[cov_std == 0] = 1.0
     X_cov = (X_cov - X_cov.mean(axis=0)) / cov_std
 
-    # Stream ONLY PASS SVTYPE=CNV lines for matched samples via bcftools
+    # Stream PASS/MULTIALLELIC SVTYPE=CNV lines for matched samples via bcftools
     cmd = [
-        "bcftools", "view", "-f", "PASS,.", "-i", 'INFO/SVTYPE="CNV"',
+        "bcftools", "view", "-f", "PASS,.,MULTIALLELIC", "-i", 'INFO/SVTYPE="CNV"',
         "-S", str(sample_file), "--force-samples", "-Ou", str(vcf_gz_path),
     ]
     cmd_q = ["bcftools", "query", "-f", "%ID\t[%CN\t]\n"]
@@ -344,20 +345,40 @@ def process_one_chrom(
         except Exception:
             pass
 
-        meta = extract_sv_metadata(local_vcf)
-        print(f"[{chrom}] Parsed {len(meta)} PASS SV sites from VCF", flush=True)
+        # Subset 96k-sample VCF -> ~1.6k matched samples ONCE with multi-threaded bcftools (~58x smaller!)
+        sub_vcf = chr_dir / f"sub_{chrom}.vcf.gz"
+        t_sub = time.time()
+        subprocess.run(
+            [
+                "bcftools", "view",
+                "--threads", str(args.threads),
+                "-f", "PASS,.,MULTIALLELIC",
+                "-S", str(keep_all),
+                "--force-samples",
+                "-Oz", "-o", str(sub_vcf),
+                str(local_vcf),
+            ],
+            check=True,
+        )
+        # Free the large full VCF immediately once subsetted
+        local_vcf.unlink(missing_ok=True)
+        print(f"[{chrom}] Subsetted VCF in {time.time() - t_sub:.1f}s", flush=True)
+
+        meta = extract_sv_metadata(sub_vcf, threads=args.threads)
+        print(f"[{chrom}] Parsed {len(meta)} PASS/MULTIALLELIC SV sites", flush=True)
 
         # 1. Biallelic SV GWAS via PLINK 2 (--glm firth-fallback hide-covar)
         out_prefix = chr_dir / f"sv_glm_{chrom}"
         cmd = [
             args.plink2,
-            "--vcf", str(local_vcf),
+            "--vcf", str(sub_vcf),
             "--vcf-filter",
             "--keep", str(keep_all),
             "--pheno", str(pheno_all),
             "--pheno-name", "PHENO",
             "--covar", str(covar_all),
             "--covar-variance-standardize",
+            "--vif", str(args.vif),
             "--geno", str(args.max_missing),
             "--mac", str(args.min_mac),
             "--maf", str(args.min_maf),
@@ -395,13 +416,14 @@ def process_one_chrom(
                 eur_prefix = chr_dir / f"sv_glm_eur_{chrom}"
                 cmd_eur = [
                     args.plink2,
-                    "--vcf", str(local_vcf),
+                    "--vcf", str(sub_vcf),
                     "--extract", str(sugg_file),
                     "--keep", str(keep_eur),
                     "--pheno", str(pheno_eur),
                     "--pheno-name", "PHENO",
                     "--covar", str(covar_eur),
                     "--covar-variance-standardize",
+                    "--vif", str(args.vif),
                     "--glm", "firth-fallback", "hide-covar",
                     "--threads", str(args.threads),
                     "--out", str(eur_prefix),
@@ -417,15 +439,16 @@ def process_one_chrom(
         else:
             print(f"[{chrom}] WARNING: plink2 returned {res.returncode}: {res.stderr[-400:]}", flush=True)
 
-        # 2. Multiallelic CNV (FORMAT/CN) scan
+        # 2. Multiallelic CNV (FORMAT/CN) scan on the compact subsetted VCF
         mcnv_rows: list[dict[str, Any]] = []
         if not args.skip_mcnv:
             mcnv_rows = run_mcnv_scan_on_vcf(
-                local_vcf,
+                sub_vcf,
                 matched_df,
                 meta,
                 min_nonref=args.min_mac,
                 max_missing_rate=args.max_missing,
+                n_pcs=args.n_pcs,
             )
 
         print(
@@ -444,9 +467,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sv-vcf-prefix", default=DEFAULT_SV_VCF_PREFIX)
     parser.add_argument("--project", default=os.getenv("GOOGLE_CLOUD_PROJECT", DEFAULT_GCP_PROJECT))
     parser.add_argument("--chroms", default=",".join(DEFAULT_CHROMS))
-    parser.add_argument("--min-mac", type=int, default=20, help="Minimum minor allele / non-ref carrier count.")
+    parser.add_argument("--min-mac", type=int, default=10, help="Minimum minor allele / non-ref carrier count.")
     parser.add_argument("--min-maf", type=float, default=0.001, help="Minimum MAF for low-frequency & common SVs.")
     parser.add_argument("--max-missing", type=float, default=0.05)
+    parser.add_argument("--n-pcs", type=int, default=5, help="Number of ancestry PCs in GLM covariates.")
+    parser.add_argument("--vif", type=float, default=100.0, help="PLINK 2 --vif threshold.")
     parser.add_argument("--plink2", default="plink2")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--skip-mcnv", action="store_true")
@@ -474,8 +499,8 @@ def main(argv: list[str] | None = None) -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    keep_all, pheno_all, covar_all = write_plink_inputs(matched, work_dir, "matched_all")
-    keep_eur, pheno_eur, covar_eur = write_plink_inputs(eur, work_dir, "matched_eur")
+    keep_all, pheno_all, covar_all = write_plink_inputs(matched, work_dir, "matched_all", n_pcs=args.n_pcs)
+    keep_eur, pheno_eur, covar_eur = write_plink_inputs(eur, work_dir, "matched_eur", n_pcs=args.n_pcs)
 
     chroms = [c.strip() for c in args.chroms.split(",") if c.strip()]
     bi_frames: list[pd.DataFrame] = []
