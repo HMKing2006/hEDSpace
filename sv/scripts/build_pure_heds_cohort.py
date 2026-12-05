@@ -49,32 +49,54 @@ def safe_count(n: int, min_cell: int = AOU_MIN_CELL_SIZE) -> int | str:
     return n_int if n_int >= min_cell else f"<{min_cell}"
 
 
-def query_mendelian_exclusion_ids(cdr: str, gcp_project: str) -> set[str]:
-    """Query CDRv9 BigQuery for all participants with Marfan, Loeys-Dietz, OI, Stickler, non-hEDS EDS, or Q90-Q99."""
+def query_mendelian_exclusion_ids(cdr: str, gcp_project: str) -> tuple[set[str], dict[str, set[str]]]:
+    """Query CDRv9 BigQuery for specific non-hEDS Mendelian CTD & chromosomal disorders.
+
+    Excludes ONLY true non-hEDS Mendelian/chromosomal disorders:
+      - Q87.4%  Marfan syndrome
+      - Q79.61  Classical EDS
+      - Q79.63  Vascular EDS
+      - Q78.0%  Osteogenesis Imperfecta
+      - Q78.8%, Q78.9%  Stickler / osteochondrodysplasias
+      - Q90-Q99 Chromosomal abnormalities
+    Explicitly does NOT exclude Q79.60 ("EDS, unspecified"), which is standard historical
+    (pre-2018) / primary-care coding for hEDS patients who also have >= 2 Q79.62 codes.
+    """
     from google.cloud import bigquery
 
     client = bigquery.Client(project=gcp_project)
     sql = f"""
-    SELECT DISTINCT CAST(co.person_id AS STRING) AS person_id
+    SELECT
+      CAST(co.person_id AS STRING) AS person_id,
+      MAX(CASE WHEN c.concept_code LIKE 'Q87.4%' THEN 1 ELSE 0 END) AS has_marfan,
+      MAX(CASE WHEN c.concept_code = 'Q79.61' THEN 1 ELSE 0 END) AS has_ceds,
+      MAX(CASE WHEN c.concept_code = 'Q79.63' THEN 1 ELSE 0 END) AS has_veds,
+      MAX(CASE WHEN c.concept_code LIKE 'Q78.0%' THEN 1 ELSE 0 END) AS has_oi,
+      MAX(CASE WHEN c.concept_code LIKE 'Q78.8%' OR c.concept_code LIKE 'Q78.9%' THEN 1 ELSE 0 END) AS has_chondro,
+      MAX(CASE WHEN REGEXP_CONTAINS(c.concept_code, r'^Q9[0-9]') THEN 1 ELSE 0 END) AS has_chromosomal
     FROM `{cdr}.condition_occurrence` co
     JOIN `{cdr}.concept` c
       ON co.condition_source_concept_id = c.concept_id
     WHERE c.vocabulary_id = 'ICD10CM'
       AND (
         c.concept_code LIKE 'Q87.4%'
-        OR c.concept_code LIKE 'Q87.89%'
+        OR c.concept_code IN ('Q79.61', 'Q79.63')
         OR c.concept_code LIKE 'Q78.0%'
         OR c.concept_code LIKE 'Q78.8%'
         OR c.concept_code LIKE 'Q78.9%'
-        OR c.concept_code IN ('Q79.60', 'Q79.61', 'Q79.63', 'Q79.69')
         OR REGEXP_CONTAINS(c.concept_code, r'^Q9[0-9]')
       )
+    GROUP BY 1
     """
     t0 = time.time()
     df = client.query(sql).to_dataframe()
     ids = set(df["person_id"].astype(str))
-    print(f"[BQ] Queried Mendelian/chromosomal exclusion IDs in {time.time() - t0:.1f}s (total CDR hits: {len(ids)})", flush=True)
-    return ids
+    by_group = {
+        col: set(df.loc[df[col] == 1, "person_id"].astype(str))
+        for col in ("has_marfan", "has_ceds", "has_veds", "has_oi", "has_chondro", "has_chromosomal")
+    }
+    print(f"[BQ] Queried specific Mendelian/chromosomal exclusion IDs in {time.time() - t0:.1f}s (total CDR hits: {len(ids)})", flush=True)
+    return ids, by_group
 
 
 def get_gatk_sv_sample_set(chr22_vcf_gcs: str, gcp_project: str, work_dir: Path) -> set[str]:
@@ -189,14 +211,17 @@ def main() -> int:
     n_cases_init = int((df["is_heds_case"] == 1).sum())
     n_ctrls_init = int((df["is_heds_case"] == 0).sum())
 
-    # 2. Exclude Marfan, Loeys-Dietz, OI, Stickler, non-hEDS EDS, and chromosomal anomalies from BOTH cases & controls
-    excl_ids = query_mendelian_exclusion_ids(args.cdr_dataset, args.gcp_project)
+    # 2. Exclude specific Mendelian/chromosomal disorders (Marfan, cEDS, vEDS, OI, Stickler/chondro, Q90-Q99)
+    excl_ids, excl_by_group = query_mendelian_exclusion_ids(args.cdr_dataset, args.gcp_project)
+    case_ids_init = set(df.loc[df["is_heds_case"] == 1, "person_id"])
+    for gname, gids in excl_by_group.items():
+        print(f"  [ExclBreakdown] {gname}: cases={safe_count(len(case_ids_init & gids))}", flush=True)
     case_excl_mask = (df["is_heds_case"] == 1) & df["person_id"].isin(excl_ids)
     ctrl_excl_mask = (df["is_heds_case"] == 0) & df["person_id"].isin(excl_ids)
     n_case_excl = int(case_excl_mask.sum())
     n_ctrl_excl = int(ctrl_excl_mask.sum())
     df = df[~(case_excl_mask | ctrl_excl_mask)].copy().reset_index(drop=True)
-    print(f"[Filter] Excluded Mendelian/chromosomal diagnoses: cases={safe_count(n_case_excl)}, controls={safe_count(n_ctrl_excl)}", flush=True)
+    print(f"[Filter] Excluded specific Mendelian/chromosomal diagnoses: cases={safe_count(n_case_excl)}, controls={safe_count(n_ctrl_excl)}", flush=True)
 
     # 3. Remove cryptic related pairs (case-case: drop 1 per pair; case-control: drop related control)
     rel_loc = work_dir / "samples_relatedness.tsv"
