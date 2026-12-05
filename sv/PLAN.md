@@ -23,9 +23,10 @@ Discover **brand-new and recurrent SVs & CNVs** (`n >= 3` cases; excluding `n = 
 5. **Phase 5 (Direct Full `~463,000`-Control CRAM Extrapolation & Verification — Top Hits Only):**
    - For every top hit from Phase 4 (`FDR < 0.10` or top ~10–25 hits), apply the **exact same Phase 3 CRAM signature map** directly across **all `~463,000` clean controls** (sharded across ~50 preemptible 4-vCPU workers: ~1–3.5 hrs, ~\$5–\$16 total including GCS Class B ops).
    - Regenerate exact full-cohort (`~555` pure cases vs. `~463,000` clean controls) `OR` and `P` via `plink2 --glm firth-fallback` + full **`genomics_metrics.tsv` `M3` batch adjustment** (`site_id`: `bi`/`bcm`/`uw` + 7 WGS QC metrics + collection year/batch), verify control HWE ($p > 10^{-4}$), cross-check against `81,174` pre-called `AoU_srWGS_SV.v9` controls (where present), and run orthogonal EHR/biomarker checks (MCAS/anaphylaxis, autonomic/POTS, GI dysmotility, MSK/hypermobility, serum tryptase).
-6. **Phase 6 (AoU Compliance, Archiving & Final PDF Report):**
+6. **Phase 6 (AoU Compliance, Archiving, Repo CSV Export & Final PDF Report):**
    - Strictly enforce AoU $\ge 20$ cell suppression, zero participant IDs, and zero standalone `559`.
-   - Archive all aggregate tables to `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/`.
+   - Archive all full aggregate tables to `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/`.
+   - Export AoU-compliant aggregate summary **CSVs** directly into `sv/results/` in the repository (e.g., `phase1_cohort_summary.csv`, `phase4_top_1to20_hits.csv`, `phase5_full463k_verified_hits.csv`, `phase5_clinical_validation.csv`) and commit/push to `origin/main`.
    - Confirm `0` running VMs, `0` batch jobs, and `0` Dataproc clusters, and compile an updated PDF report in `sv/report/`.
 
 ---
