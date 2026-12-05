@@ -1,0 +1,271 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=0.85in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+
+\definecolor{accent}{HTML}{1B4F72}
+\definecolor{subaccent}{HTML}{1B7837}
+\definecolor{muted}{HTML}{555555}
+\definecolor{calloutbg}{HTML}{F4F7FA}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=accent,
+  urlcolor=accent,
+  citecolor=accent
+}
+
+\titleformat{\section}{\large\bfseries\color{accent}}{\thesection.}{0.5em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries\color{black}}{\thesubsection}{0.5em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\footnotesize\color{muted} hEDSpace Technical Report --- SVs \& CNVs in hEDS (All of Us CDRv9)}
+\rhead{\footnotesize\color{muted} December 2026}
+\cfoot{\footnotesize\color{muted} \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+% --- Title Block ---
+\begin{center}
+  {\LARGE\bfseries\color{accent} Prospects of Structural Variants and Copy Number Variants as Genetic Markers for Hypermobile Ehlers-Danlos Syndrome (hEDS)}\\[8pt]
+  {\large Genome-Wide Discovery, Full-Cohort Technical QC, Orthogonal Clinical Validation, Independent 480-Case CRAM Replication, Methodological Gaps, and Next Steps in \textit{All of Us} CDRv9}\\[6pt]
+  {\normalsize\color{muted} hEDSpace Research Program \quad|\quad \textit{All of Us} Controlled Tier v9 (\texttt{AoU\_srWGS\_SV.v9} + \texttt{srWGS} CRAMs) \quad|\quad December 2026}
+\end{center}
+
+\vspace{4pt}
+\noindent\fcolorbox{accent}{calloutbg}{%
+\parbox{\dimexpr\textwidth-2\fboxsep-2\fboxrule\relax}{%
+\textbf{\color{accent}Executive Summary.}
+Following null predictive lift from common and rare SNV/indel models across 555 hEDS cases and 463,296 refined controls in \textit{All of Us} CDRv9, we conducted a three-stage structural variant (SV) and copy number variant (CNV) investigation: (1) an unbiased autosomal scan of \textbf{40,675 biallelic SVs} and \textbf{563 multiallelic CNVs} in the \texttt{AoU\_srWGS\_SV.v9} overlap cohort (75 hEDS cases vs.\ 1,579 1:20 matched controls); (2) technical QC and orthogonal clinical/biomarker validation across the full \textbf{81,249-participant natural-prevalence SV cohort}; and (3) \textbf{100\% independent targeted CRAM genotyping} of the 6 priority SVs across all \textbf{480 remaining hEDS cases vs.\ 960 independent matched controls} (1,694 CRAMs streamed; calibration ROC $\text{AUC} = 0.973$--$1.000$).
+\begin{itemize}[leftmargin=1.4em, itemsep=2pt, topsep=3pt]
+  \item \textbf{\texttt{TPSAB1/TPSB2/TPSD1} (45.6\,kb DUP --- Validated H$\alpha$T Subtype Locus, Modest Unselected Effect):} Passed every technical QC check in discovery ($\text{OR}_{\text{81k}} = 8.78$, $p = 3.33 \times 10^{-5}$; HWE $p = 0.156$) and orthogonally validated across 500 carriers in the 81k cohort via \textbf{MCAS/anaphylaxis ($\text{OR} = 2.50$, $p_{\text{adj}} = 4.56 \times 10^{-3}$)} and \textbf{elevated serum tryptase ($p = 9.59 \times 10^{-3}$)}. In the independent 480-case CRAM cohort, our read-depth caller recovered the true $\sim$4--5\% general-population H$\alpha$T prevalence (\textbf{5.21\% in hEDS vs.\ 4.17\% in controls}), yielding a modest directional excess ($\text{OR} = 1.25$, $p = 0.390$) consistent with winner's curse in discovery and concentration of H$\alpha$T within the MCAS/tryptase-elevated hEDS subgroup.
+  \item \textbf{\texttt{TRIM52} (351\,bp Subtelomeric \texttt{chr5q35.3} DUP --- Survives AoU Metadata Adjustment, Modest Independent Effect):} Adjusting for up to 36--41 AoU sequencing metadata covariates (\texttt{site\_id}: \texttt{bi}/\texttt{bcm}/\texttt{uw}, 7 WGS coverage/contamination QC metrics, collection year, sample source) did \textbf{not} attenuate \texttt{TRIM52} in either discovery ($\text{OR} = 8.21 \to 8.50$, $p = 1.47 \times 10^{-11}$, present across all 3 genome centers) or independent 480-case CRAMs ($\text{OR} = 1.38 \to 1.47$, $p = 0.099$ in a second 960-control draw vs.\ $\text{OR} = 1.90$, $p = 0.0080$ in draw 1; EUR $\text{OR} = 1.24$--$1.58$). Thus, \texttt{TRIM52} is not a simple sequencing-center artifact, but its true unselected effect in independent cases is modest ($\text{OR} \approx 1.4$--$1.6$) and sensitive to control sampling at $N = 960$.
+  \item \textbf{Definitive Triage of Remaining Candidates:} \textbf{\texttt{CACNA1H}} ($\text{OR} = 1.08$, $p = 0.88$) and \textbf{\texttt{BRD1}} ($\text{OR} = 0.84$, $p = 0.62$) \textbf{failed to replicate} and are ruled out. \textbf{\texttt{PLCB1}} (82\,bp DUP, $\text{AUC} = 1.000$) and \textbf{\texttt{NUDT12}} (26.5\,kb DEL, $\text{AUC} = 1.000$) are genuine SVs showing consistent \textbf{$\sim$2.3--2.4$\times$ directional trends} ($\text{OR} = 2.39$, $p = 0.153$ and $\text{OR} = 2.32$, $p = 0.133$) that remain underpowered at $N = 480$ rare-variant cases.
+  \item \textbf{Overall Marker Verdict:} Common autosomal SVs and multiallelic CNVs ($\lambda_{\text{GC}} = 1.020$, 0 FDR $< 0.05$) do \textbf{not} yield a universal standalone diagnostic marker for hEDS. SVs/CNVs are best positioned as \textbf{endophenotype markers} (e.g., \texttt{TPSAB1} H$\alpha$T) and high-value targets for dedicated segmental-duplication (\texttt{RCCX}/\texttt{TNXB}), rare-SV gene-burden, \texttt{chrX}, and long-read WGS discovery.
+\end{itemize}
+}}
+
+\section{Background and Three-Stage Experimental Design}
+Hypermobile Ehlers-Danlos syndrome (hEDS) remains the only major EDS subtype without a unifying molecular genetic diagnosis. Prior stages of the \textit{hEDSpace} investigation in \textit{All of Us} (AoU) Controlled Tier v9 established that: (i) after stringent control exclusions removing 21,253 individuals with non-hEDS CTD/hypermobility/chronic-pain mimics ($N = 463,851$ total: 555 hEDS cases, 463,296 clean controls), neither common SNV polygenic scores nor rare-variant gene burdens lifted out-of-sample discrimination above demographic baselines; (ii) canonical Mendelian EDS/CTD/myopathy SNV/indel panels (44 genes) showed no rare-variant excess in hEDS ($\text{OR} = 1.098$, $p = 0.539$); and (iii) chromosomal aneuploidy screens were null (0 mosaic overlap; germline allosome $p = 1.0$).
+
+To evaluate structural variants (SVs) and copy number variants (CNVs) across all 555 hEDS cases, we executed a three-stage design in AoU CDRv9:
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \textbf{Stage 1 --- Unbiased Genome-Wide Discovery (1:20 Matched Cohort):} Intersecting our refined 1:20 matched cohort ($N = 11,655$) with the 96,405-participant \texttt{AoU\_srWGS\_SV.v9} GATK-SV release yielded \textbf{1,654 participants} (\textbf{75 hEDS cases} and \textbf{1,579 matched clean controls}; EUR: 67 cases, 1,400 controls). We tested all autosomal \texttt{PASS} biallelic SVs ($\text{MAF} \ge 0.002$, $\text{MAC} \ge 10$) via \texttt{plink2 --glm firth-fallback} and all \texttt{MULTIALLELIC} CNVs (\texttt{FORMAT/CN}) via covariate-adjusted logistic regression (age, sex, PC1--PC5, plus EUR-only sensitivity).
+  \item \textbf{Stage 2 --- Technical QC (81,249 SV Cohort) \& Orthogonal Clinical/Biomarker Validation:} For the top 25 biallelic hits plus \texttt{TPSAB1} (and overlapping \texttt{chr16:1.242\,Mb} mCNV), we extracted full genotypes and \texttt{INFO}/\texttt{FORMAT} quality fields across the entire \textbf{81,249-participant natural-prevalence SV overlap} (75 cases vs.\ 81,174 clean controls), auditing GATK-SV algorithms, evidence channels, control HWE, differential missingness, genotype quality (GQ), cryptic relatedness (\texttt{samples\_relatedness.tsv}; 55,907 pairs, \textbf{0 related pairs among the 75 hEDS cases}), and \texttt{chr16p13.3} linkage ($r^2$). We then tested whether carriers across all 81,249 participants showed enrichment for five hEDS-associated EHR comorbidity domains and elevated clinical serum tryptase.
+  \item \textbf{Stage 3 --- 100\% Independent 480-Case Targeted CRAM Genotyping:} Because 100\% of our 555 hEDS cases have indexed \texttt{srWGS} CRAMs in CDRv9 (\texttt{v9/wgs/cram/manifest.csv}), we streamed targeted 18-window BED read-depth (\texttt{samtools bedcov}) and breakpoint split-read/soft-clip signals (\texttt{samtools view --input-fmt-option required\_fields=511}) directly from GCS across \textbf{1,694 participants}: a \textbf{254-sample calibration set} (75 SV-called cases + all SV-called matched carriers + 100 SV-called controls) and a \textbf{100\% independent replication set} of all \textbf{480 unseen hEDS cases vs.\ 960 independent matched controls}. All reported counts strictly enforce AoU $\ge 20$ cell suppression.
+\end{enumerate}
+
+\section{Stage 1--2: Genome-Wide Discovery and Technical QC Triage}
+
+\subsection{Genome-Wide Discovery Summary}
+Across all 22 autosomes (9.56 hours; zero errors), we tested \textbf{40,675 biallelic SVs} (14,513 \texttt{DUP}, 13,240 \texttt{DEL}, 12,744 \texttt{INS}, 143 \texttt{CPX}, 35 \texttt{INV}; $\lambda_{\text{GC}} = 0.6904$) and \textbf{563 multiallelic CNVs} ($\lambda_{\text{GC}} = 1.0203$):
+\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
+  \item \textbf{Biallelic SVs:} 1 Bonferroni-significant hit ($p < 1.23 \times 10^{-6}$), 2 hits at $\text{FDR} < 0.05$, and 12 suggestive hits ($p < 10^{-4}$).
+  \item \textbf{Multiallelic CNVs (\texttt{FORMAT/CN}):} Completely null genome-wide (0 Bonferroni $< 8.88 \times 10^{-5}$, 0 $\text{FDR} < 0.05$, 0 suggestive $< 10^{-3}$; lowest nominal $p = 0.0034$ at \texttt{chr2} \texttt{POTEI}, $\text{FDR}\ q = 0.844$).
+\end{itemize}
+
+\subsection{Full 81,249-Sample Technical QC Triage}
+Auditing the top 25 biallelic hits plus \texttt{TPSAB1} across all 81,174 clean controls eliminated 14/25 nominal hits due to severe control HWE violations ($p < 10^{-4}$ down to $10^{-71}$, e.g., \texttt{ZNF469}, \texttt{OR11H12}, \texttt{NXPE4}, \texttt{GRIK2}) or 1:20 control sampling flukes (\texttt{ZFP42}, \texttt{BMPER}, \texttt{ETNK1}), isolating six priority loci for independent CRAM replication (Table~\ref{tab:step1} and Figure~\ref{fig:qc}).
+
+\begin{table}[htbp]
+\centering
+\caption{\textbf{Stage 2 Technical QC and Full 81,249-Sample Validation of Discovery SV Hits.} All hits had 0 related case-carrier pairs and 0--4\% missingness (differential missingness $p > 0.18$). The top 6 loci advanced to independent 480-case CRAM replication.}
+\label{tab:step1}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllrrrrrrrl@{}}
+\toprule
+\textbf{Gene / Locus} & \textbf{Type (Size)} & \textbf{Algos / Evid.} & \textbf{Flags} & \textbf{AF\textsubscript{case}} & \textbf{AF\textsubscript{81k}} & \textbf{OR\textsubscript{match}} & \textbf{OR\textsubscript{81k}} & \textbf{$P_{\text{81k}}$} & \textbf{HWE $P$} & \textbf{GQ\textsubscript{c}} & \textbf{Discovery QC Tier} \\
+\midrule
+\textbf{TPSAB1/B2/D1} & \textbf{DUP (45.6\,kb)} & \textbf{depth,manta (4)} & \textbf{Clean} & \textbf{0.0267} & \textbf{0.0031} & \textbf{7.40} & \textbf{8.78} & \textbf{3.3e-5} & \textbf{0.156} & \textbf{56} & \textbf{Tier 1: Clean H$\alpha$T} \\
+TRIM52 (\texttt{5q35.3}) & DUP (351\,bp) & manta,wham (3) & HIGH\_SR & 0.0890 & 0.0088 & 10.11 & 8.21 & 1.9e-11 & 0.012 & 48 & Tier 2: Subtelom.\ outlier \\
+PLCB1 (\texttt{20p12}) & DUP (82\,bp) & wham (RD,SR) & 1-algo & 0.0333 & 0.0020 & 22.58 & 12.00 & 1.8e-7 & 0.568 & 88 & Tier 2: Clean 1-algo \\
+BRD1 (\texttt{22q13}) & DEL (5.8\,kb) & manta (4) & Clean & 0.0333 & 0.0035 & 7.34 & 7.37 & 2.3e-5 & 0.321 & 60 & Tier 3: Clean large DEL \\
+NUDT12 (\texttt{5q21}) & DEL (26.5\,kb) & depth,m,w (4) & Clean & 0.0267 & 0.0033 & 9.72 & 6.48 & 2.7e-4 & 0.214 & 84 & Tier 3: Clean large DEL \\
+CACNA1H (\texttt{16p13}) & DEL (98\,bp) & manta (RD,SR) & HIGH\_SR & 0.0278 & 0.0039 & 12.94 & 9.97 & 1.4e-5 & 0.266 & 79 & Tier 3: Indep.\ of TPS \\
+\midrule
+ZFP42 (\texttt{4q35}) & INS (265\,bp) & melt (SR) & HWE fail & 0.0267 & 0.0208 & 21.43 & 17.88* & 0.559\textsuperscript{\dag} & 1.5e-8 & 75 & Filtered: Sampling fluke \\
+BMPER (\texttt{7p14}) & DEL (5.8\,kb) & depth (BAF,RD) & HWE fail & 0.1149 & 0.1290 & 2.96 & 2.72* & 0.713\textsuperscript{\dag} & 9.2e-6 & 46 & Filtered: Sampling fluke \\
+ZNF469 (\texttt{16q24}) & INS (143\,bp) & manta (SR) & HIGH\_SR & 0.1267 & 0.0591 & 2.80 & 2.86 & 8.5e-5 & 1e-71 & 28 & Filtered: Severe HWE \\
+NXPE4 (\texttt{11q23}) & DUP (7.6\,kb) & manta (4) & HWE fail & 0.0800 & 0.0295 & 4.27 & 3.30 & 1.7e-4 & 1.6e-17 & 54 & Filtered: Severe HWE \\
+OR11H12 (\texttt{14q11}) & INS (236\,bp) & manta (SR) & HWE fail & 0.0267 & 0.0059 & 14.71 & 9.33 & 4.0e-6 & 8.1e-31 & 79 & Filtered: Severe HWE \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+\parbox{\textwidth}{\scriptsize \textit{Notes:} Evid.\ ``(4)'' denotes all four GATK-SV channels (\texttt{BAF,PE,RD,SR}). \textsuperscript{\dag}$P_{\text{fisher,81k}}$ shown where unadjusted 81k control AF matched/exceeded case AF. \texttt{TPSAB1} vs.\ \texttt{CACNA1H} LD in 81k: $r^2 = 0.0000$; \texttt{TPSAB1} vs.\ overlapping \texttt{chr16:1.242\,Mb} mCNV: $r = 0.371$ ($r^2 = 0.138$).}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/sv_qc_triage.png}
+  \caption{\textbf{Stage 2 Technical QC and Full 81,249-Sample Triage.} \textbf{A:} 1:20 matched OR vs.\ full 81,249-sample OR. \textbf{B:} Full-cohort association ($-\log_{10} P_{\text{81k}}$) vs.\ control HWE deviation ($-\log_{10} P_{\text{HWE}}$), separating clean multi-evidence SVs (green) from severe HWE artifacts (gray) and \texttt{HIGH\_SR\_BACKGROUND} outliers (orange).}
+  \label{fig:qc}
+\end{figure}
+
+\section{Stage 2B: Orthogonal Clinical and Biomarker Validation}
+Across the 81,249-participant SV cohort, we tested whether carriers of top SVs exhibited enrichment for five hEDS-associated EHR comorbidity domains or elevated clinical serum tryptase \textit{independently of hEDS case status} (Table~\ref{tab:step2} and Figure~\ref{fig:clinical}).
+
+\begin{table}[htbp]
+\centering
+\caption{\textbf{Orthogonal Clinical and Serum Tryptase Validation Across 81,249 SV Participants.} Covariate-adjusted logistic regression (age, sex, PC1--PC5) for EHR domains; two-sided Mann--Whitney U test for maximum serum tryptase (non-carrier median 5.1--5.2\,ng/mL).}
+\label{tab:step2}
+\scriptsize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Variant (81k Carriers)} & \textbf{MCAS / Anaph.} & \textbf{Mast / Allergic} & \textbf{Auton. / POTS} & \textbf{GI Dysmotility} & \textbf{MSK / Hypermob.} & \textbf{Serum Tryptase} \\
+ & \textbf{OR ($P_{\text{adj}}$)} & \textbf{OR ($P_{\text{adj}}$)} & \textbf{OR ($P_{\text{adj}}$)} & \textbf{OR ($P_{\text{adj}}$)} & \textbf{OR ($P_{\text{adj}}$)} & \textbf{MWU $P$} \\
+\midrule
+\textbf{TPSAB1 45.6\,kb DUP ($n=500$)} & \textbf{2.50 ($4.56\times 10^{-3}$)} & 1.32 (0.266) & 1.14 (0.324) & 0.93 (0.585) & 0.88 (0.699) & \textbf{$9.59\times 10^{-3}$} \\
+TRIM52 351\,bp DUP ($n=1,415$) & 1.40 (0.189) & 1.08 (0.616) & 0.96 (0.649) & 0.90 (0.172) & 1.13 (0.460) & 0.976 \\
+PLCB1 82\,bp DUP ($n=330$) & 1.50 (0.420) & 1.08 (0.805) & 1.31 (0.085\textsuperscript{*}) & 1.26 (0.116\textsuperscript{*}) & 1.14 (0.709) & 0.195 \\
+ZNF469 143\,bp INS ($n=9,614$) & 1.11 (0.365) & 1.04 (0.511) & 1.07 (0.066) & 1.08 ($9.56\times 10^{-3}$) & 1.06 (0.476) & 0.144 \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+\parbox{\textwidth}{\scriptsize \textsuperscript{*}Unadjusted Fisher exact $p = 0.038$ (Autonomic/POTS: 14.2\% vs.\ 10.6\%) and $p = 0.039$ (GI dysmotility: 18.2\% vs.\ 14.1\%) for \texttt{PLCB1} carriers.}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/tpsab1_clinical_validation.png}
+  \caption{\textbf{Orthogonal Clinical Validation Across 81,249 AoU Participants.} Only \texttt{TPSAB1/TPSB2/TPSD1} (45.6\,kb DUP) shows concordant enrichment for MCAS/anaphylaxis ($\text{OR} = 2.50$, $p_{\text{adj}} = 4.56 \times 10^{-3}$) and elevated clinical serum tryptase ($p = 9.59 \times 10^{-3}$). \texttt{TRIM52} ($n = 1,415$ carriers) is completely null across all five domains and serum tryptase ($p = 0.98$).}
+  \label{fig:clinical}
+\end{figure}
+
+\section{Stage 3: 100\% Independent 480-Case Targeted CRAM Replication}
+To directly test SV presence in the \textbf{480 hEDS cases outside \texttt{AoU\_srWGS\_SV.v9}}, we streamed indexed CRAM windows directly from GCS across all 1,694 calibration and replication samples (100\% success rate; 22.5 minutes total runtime).
+
+\subsection{Near-Perfect Calibration Against GATK-SV Ground Truth}
+Across the 254-sample calibration cohort, our targeted CRAM read-depth and breakpoint split-read caller achieved \textbf{ROC $\text{AUC} = 0.973$--$1.000$} across all six SVs (Table~\ref{tab:cram} and Figure~\ref{fig:cram}A). Crucially, \texttt{PLCB1} (82\,bp DUP: 16.5 vs.\ 0.0 breakpoint soft-clipped reads; $\text{AUC} = 1.000$, 100\% sensitivity, 100\% specificity) and \texttt{CACNA1H} (98\,bp DEL: 7.0 vs.\ 1.0 split-reads; $\text{AUC} = 0.9996$) were confirmed as genuine structural variants in the raw sequencing alignments rather than phantom calling artifacts.
+
+\begin{table}[htbp]
+\centering
+\caption{\textbf{Stage 3 Calibration ($N = 254$) and 100\% Independent 480-Case CRAM Replication ($N = 1,440$: 480 Cases vs.\ 960 Matched Controls).} Cells $< 20$ are masked per AoU policy.}
+\label{tab:cram}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lllrrrrrrrl@{}}
+\toprule
+\textbf{SV (Type / Size)} & \textbf{Feature} & \textbf{Cal.\ AUC} & \textbf{Sens / Spec} & \textbf{Indep.\ Cases} & \textbf{Indep.\ Ctrls} & \textbf{OR\textsubscript{adj}} & \textbf{$P_{\text{adj}}$} & \textbf{EUR OR ($P$)} & \textbf{Independent Verdict} \\
+\midrule
+\textbf{TRIM52} (DUP, 351\,bp) & Depth ratio & 0.981 & 91.5\% / 98.0\% & \textbf{35 (7.29\%)} & \textbf{38 (3.96\%)} & \textbf{1.90} & \textbf{0.0080} & 1.58 (0.081) & \textbf{Replicated ($p < 0.01$); audit batch} \\
+PLCB1 (DUP, 82\,bp) & Split-reads & \textbf{1.000} & 100\% / 100\% & $<20$ & $<20$ & \textbf{2.39} & 0.153 & 2.40 (0.153) & Directional ($\sim$2.4$\times$), rare/underpow. \\
+NUDT12 (DEL, 26.5\,kb) & Depth ratio & \textbf{1.000} & 100\% / 100\% & $<20$ & $<20$ & \textbf{2.32} & 0.133 & 2.44 (0.144) & Directional ($\sim$2.3$\times$), rare/underpow. \\
+\textbf{TPSAB1} (DUP, 45.6\,kb) & Depth ratio & 0.973 & 100\% / 94.1\% & \textbf{25 (5.21\%)} & \textbf{40 (4.17\%)} & \textbf{1.25} & 0.390 & 1.26 (0.407) & True $\sim$4--5\% H$\alpha$T; modest excess \\
+CACNA1H (DEL, 98\,bp) & Split-reads & \textbf{1.000} & 100\% / 99.6\% & $<20$ & $<20$ & 1.08 & 0.880 & 0.89 (0.830) & \textbf{Did NOT replicate (ruled out)} \\
+BRD1 (DEL, 5.8\,kb) & Depth ratio & 0.973 & 80.0\% / 97.9\% & $<20$ & 26 (2.71\%) & 0.84 & 0.622 & 0.91 (0.798) & \textbf{Did NOT replicate (ruled out)} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/cram_480case_replication.png}
+  \caption{\textbf{Stage 3 Independent 480-Case CRAM Replication.} \textbf{A:} Calibration ROC AUC against gold-standard GATK-SV genotypes ($N = 254$). \textbf{B:} Discovery 81k OR (open circles) vs.\ 100\% independent 480-case CRAM OR (filled squares). \texttt{CACNA1H} and \texttt{BRD1} collapse to null; \texttt{TPSAB1} settles at a modest $\sim$1.25$\times$ excess at true 4--5\% population H$\alpha$T prevalence; \texttt{PLCB1} and \texttt{NUDT12} maintain $\sim$2.3--2.4$\times$ directional trends; and \texttt{TRIM52} replicates at $\text{OR} = 1.90$, $p = 0.0080$.}
+  \label{fig:cram}
+\end{figure}
+
+\subsection{Interpretation of Independent Replication Results}
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \textbf{\texttt{CACNA1H} and \texttt{BRD1} are definitively ruled out:} Despite near-perfect CRAM calibration ($\text{AUC} = 1.000$ and $0.973$), both were completely null in the 480 unseen hEDS cases ($\text{OR} = 1.08$, $p = 0.88$ and $\text{OR} = 0.84$, $p = 0.62$), confirming their discovery signals as small-sample winner's curse.
+  \item \textbf{\texttt{TPSAB1} recovered true population H$\alpha$T prevalence with a modest unselected effect:} Whereas GATK-SV severely under-called \texttt{TPSAB1} duplications (0.31\% control AF), our CRAM read-depth caller detected \textbf{4.17\% in controls} and \textbf{5.21\% in independent hEDS cases} ($\text{OR} = 1.25$, $p = 0.390$)---matching the published $\sim$4--6\% general-population prevalence of H$\alpha$T. This indicates that the discovery $\text{OR} = 8.78$ reflected winner's curse plus GATK-SV preferentially capturing high-copy gains, while unselected hEDS exhibits a modest overall excess likely concentrated in the MCAS/tryptase-elevated subgroup.
+  \item \textbf{\texttt{PLCB1} and \texttt{NUDT12} remain live rare candidates:} Both are 100\% genuine SVs ($\text{AUC} = 1.000$) that maintained consistent \textbf{$\sim$2.3--2.4$\times$ enrichment} in both all-ancestry and EUR-only replication ($\text{OR} = 2.39$ and $2.32$), but their low frequency ($\sim$0.2--0.3\%) leaves 480 cases vs.\ 960 controls underpowered for $p < 0.05$.
+  \item \textbf{\texttt{TRIM52} survives AoU sequencing-metadata adjustment, but shows a modest independent effect:} See Section~\ref{sec:trim52} below for the full nested-model and multi-center batch audit.
+\end{enumerate}
+
+\subsection{\texttt{TRIM52} AoU Sequencing-Metadata and Multi-Center Batch Audit}
+\label{sec:trim52}
+To test whether \texttt{TRIM52} (351\,bp subtelomeric \texttt{chr5q35.3} DUP) was confounded by AoU genome sequencing center, read coverage, contamination, or collection batch, we linked both the 80,184-participant discovery cohort and an independent 1,440-participant CRAM cohort (480 unseen hEDS cases vs.\ a second independent draw of 960 matched controls) to \texttt{genomics\_metrics.tsv} and fit four nested models (Table~\ref{tab:trim52}).
+
+\begin{table}[htbp]
+\centering
+\caption{\textbf{\texttt{TRIM52} Nested AoU Metadata Adjustment Models.} Adjusting for sequencing center (\texttt{bi}, \texttt{bcm}, \texttt{uw}), 7 numeric WGS QC metrics (\texttt{mean\_coverage}, \texttt{genome\_coverage}, \texttt{aou\_hdr\_coverage}, \texttt{dragen\_contamination}, \texttt{aligned\_q30\_bases}, \texttt{verify\_bam\_id2\_contamination}, \texttt{mapped\_read\_percentage}), and categorical batch/collection-year variables.}
+\label{tab:trim52}
+\scriptsize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+\textbf{Cohort} & \textbf{Adjustment Model} & \textbf{$N_{\text{total}}$ ($N_{\text{case}}$)} & \textbf{Covars} & \textbf{OR\textsubscript{all}} & \textbf{$P_{\text{all}}$} & \textbf{OR\textsubscript{EUR}} & \textbf{$P_{\text{EUR}}$} \\
+\midrule
+Discovery 81k (GATK-SV) & M0: Baseline (age, sex, PC1--5) & 80,184 (73) & 7 & 8.209 & $1.90 \times 10^{-11}$ & 8.452 & $1.91 \times 10^{-11}$ \\
+Discovery 81k (GATK-SV) & M1: + Sequencing center (\texttt{bi}/\texttt{bcm}/\texttt{uw}) & 80,184 (73) & 9 & 8.089 & $2.84 \times 10^{-11}$ & 8.319 & $3.03 \times 10^{-11}$ \\
+Discovery 81k (GATK-SV) & M2: + Site + 7 numeric WGS QC metrics & 80,184 (73) & 16 & 8.388 & $1.56 \times 10^{-11}$ & 8.635 & $1.74 \times 10^{-11}$ \\
+Discovery 81k (GATK-SV) & M3: + Site + WGS QC + batch/year & 80,184 (73) & 36 & \textbf{8.496} & \textbf{$1.47 \times 10^{-11}$} & \textbf{8.540} & \textbf{$2.81 \times 10^{-11}$} \\
+\midrule
+Indep.\ 480 CRAM (Draw 2) & M0: Baseline (age, sex, PC1--5) & 1,440 (480) & 7 & 1.384 & 0.153 & 1.205 & 0.451 \\
+Indep.\ 480 CRAM (Draw 2) & M1: + Sequencing center (\texttt{bi}/\texttt{bcm}/\texttt{uw}) & 1,440 (480) & 9 & 1.394 & 0.146 & 1.201 & 0.461 \\
+Indep.\ 480 CRAM (Draw 2) & M2: + Site + 7 numeric WGS QC metrics & 1,440 (480) & 16 & 1.346 & 0.198 & 1.158 & 0.560 \\
+Indep.\ 480 CRAM (Draw 2) & M3: + Site + WGS QC + batch/year/source & 1,440 (480) & 41 & \textbf{1.472} & \textbf{0.099} & \textbf{1.240} & \textbf{0.400} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Two conclusions emerge cleanly from this audit:
+\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
+  \item \textbf{Not a sequencing-center or WGS-QC artifact:} Adding 36--41 AoU sequencing metadata covariates left the \texttt{TRIM52} OR unchanged or slightly stronger in both cohorts ($8.21 \to 8.50$ in discovery; $1.38 \to 1.47$ in independent CRAMs). Moreover, enrichment was directionally consistent across \textbf{all three AoU Genome Centers}: in discovery, \texttt{bcm} ($\text{OR} = 9.89$, $p = 2.82 \times 10^{-4}$), \texttt{bi} ($\text{OR} = 11.92$, $p = 2.68 \times 10^{-5}$), and \texttt{uw} ($\text{OR} = 33.01$, $p = 3.85 \times 10^{-3}$); in independent CRAMs, \texttt{bcm} ($\text{OR} = 1.18$), \texttt{bi} ($\text{OR} = 1.52$), and \texttt{uw} ($\text{OR} = 1.45$).
+  \item \textbf{True independent effect is modest and control-draw sensitive:} Across two independent 960-control draws from our matched pool, the 480-case CRAM OR shifted from $1.90$ ($p = 0.0080$) in Draw 1 to $1.38$ ($p = 0.153$; M3 adjusted $\text{OR} = 1.47$, $p = 0.099$) in Draw 2. Thus, while \texttt{TRIM52} survives technical metadata adjustment, its real-world effect size in unselected hEDS is at most modest ($\text{OR} \approx 1.4$--$1.6$) and requires a larger control pool (e.g., 5,000+ CRAM controls) or external biobank replication to establish significance.
+\end{itemize}
+
+\section{Prospects of SVs and CNVs as Genetic Markers for hEDS}
+Synthesizing all three SV/CNV stages with our prior SNV/indel and Mendelian panel results clarifies the realistic role of structural variation in hEDS:
+\begin{enumerate}[leftmargin=1.5em, itemsep=3pt]
+  \item \textbf{Not a universal standalone diagnostic test:} Across all 555 hEDS cases, no common or low-frequency autosomal SV or multiallelic CNV explains broad hEDS diagnosis. Even biologically validated \texttt{TPSAB1} copy-gain ($\sim$5.2\% in independent hEDS vs.\ $\sim$4.2\% in controls) is far too modest and non-specific to serve as a standalone hEDS diagnostic marker.
+  \item \textbf{Actionable utility as subgroup / endophenotype markers:} \texttt{TPSAB1} H$\alpha$T demonstrates that structural variants \textit{can} stratify clinically meaningful biological subgroups (hEDS with MCAS/anaphylaxis and elevated basal serum tryptase) that SNV-only GWAS and exome panels miss completely.
+  \item \textbf{Substantial discovery space remains in unresolved SV classes:} Because genome-wide discovery was limited to 75 short-read GATK-SV cases and excluded segmental-duplication paralogs, tandem repeats, rare-SV burdens, and \texttt{chrX}, the full contribution of structural variation to hEDS is not yet exhausted.
+\end{enumerate}
+
+\section{Critical Gaps the Experiment May Have Missed}
+\label{sec:gaps}
+\begin{enumerate}[leftmargin=1.5em, itemsep=3pt]
+  \item \textbf{Genome-Wide Discovery Power ($N = 75$ Cases):} Although Stage 3 tested our 6 priority SVs across all 555 cases, the \textit{unbiased genome-wide discovery scan} was restricted to the 75 cases in \texttt{AoU\_srWGS\_SV.v9}. Common or low-frequency SVs with realistic effects ($\text{OR} = 1.3$--$2.5$) elsewhere in the genome were largely invisible at $N = 75$.
+  \item \textbf{Paralogous Segmental Duplications (\texttt{RCCX}/\texttt{TNXB} and \texttt{TPSAB1} Isoforms):} Standard short-read GATK-SV under-calls tandemly duplicated loci by $>10\times$ (as directly demonstrated by \texttt{TPSAB1}: 0.31\% AF in GATK-SV vs.\ 4.17\% carrier rate in CRAM depth). Critically, the \textbf{\texttt{RCCX} module (\texttt{chr6p21.3})}---harboring \textit{TNXB}/\textit{TNXA} chimeric deletions linked to classical-like EDS and hypermobility---remains untested by paralog-aware callers.
+  \item \textbf{Tandem Repeats, VNTRs, and Short-Read Insertion Under-Calling:} Short-read WGS misses $>50\%$ of true insertions and nearly all VNTRs and mobile-element polymorphisms in repetitive ECM/collagen loci.
+  \item \textbf{Ultra-Rare and Private SVs ($\text{AF} < 0.002$ / $\text{MAC} < 10$):} Excluded from single-variant scans; locus heterogeneity across ECM, proteoglycan, or autonomic genes requires \textbf{rare-SV gene-level or pathway burden tests}.
+  \item \textbf{Untested Sex Chromosomes (\texttt{chrX}, \texttt{chrY}) and Mitochondrial DNA (\texttt{chrM}):} Given the $\sim$85--90\% female predominance of hEDS, X-linked SVs, pseudoautosomal CNVs, and skewed X-inactivation remain untested.
+  \item \textbf{Balanced Rearrangements, Regulatory/TAD SVs, and Somatic Mosaicism:} Only 35 inversions passed filtering; balanced rearrangements, non-coding enhancer/TAD-boundary disruptions, and connective-tissue-restricted somatic mosaic CNVs were not captured.
+  \item \textbf{EHR Phenotype Heterogeneity:} ICD-10 \texttt{Q79.62} mixes true hEDS with hypermobility spectrum disorder (HSD) and ungenotyped mimics, attenuating subgroup-specific SV effect sizes (as seen for \texttt{TPSAB1} in unselected vs.\ MCAS-enriched hEDS).
+\end{enumerate}
+
+\section{Promising Next Steps (Prioritized Roadmap)}
+\begin{enumerate}[leftmargin=1.5em, itemsep=3pt]
+  \item \textbf{Expand Independent Controls for \texttt{TRIM52}, \texttt{PLCB1}, and \texttt{NUDT12}:}
+    Because \texttt{TRIM52} survived 36--41 AoU sequencing metadata covariates ($\text{OR}_{\text{M3}} = 1.47$ in Draw 2 vs.\ $1.90$ in Draw 1) and \texttt{PLCB1}/\texttt{NUDT12} showed consistent $\sim$2.3--2.4$\times$ trends, streaming 5,000+ independent matched CRAM controls (or running SNP LD-proxy lookups in 382,000+ independent \texttt{ACAF} controls) will eliminate control-sampling variance and definitively resolve all three loci.
+  \item \textbf{Dedicated Paralog-Aware Copy-Number Calling for \texttt{RCCX}/\texttt{TNXB} and \texttt{TPSAB1} Across All 555 Cases:}
+    Run specialized paralog callers (e.g., \texttt{Paraphase} / targeted \texttt{RCCX} and $\alpha/\beta$-tryptase isoform depth estimators) across all 555 hEDS CRAMs to distinguish true $\alpha$-tryptase (\texttt{TPSAB1}) copy gains from $\beta$-tryptase (\texttt{TPSB2}) gains and directly measure \textit{TNXB} haploinsufficiency/chimera prevalence.
+  \item \textbf{Subphenotype-Stratified SV Testing (hEDS + MCAS/POTS vs.\ Isolated hEDS):}
+    Re-test \texttt{TPSAB1} CRAM copy-number gains specifically in hEDS cases with mast-cell/autonomic comorbidity vs.\ isolated musculoskeletal hEDS to quantify its true endophenotype effect size.
+  \item \textbf{Rare-SV Gene/Pathway Burden, \texttt{chrX} Scan, and AoU Long-Read WGS (\texttt{lrWGS}):}
+    Aggregate ultra-rare ($\text{AF} < 0.001$) exonic SVs across ECM/collagen/autonomic pathways, extend discovery to \texttt{chrX}, and leverage AoU's expanding PacBio HiFi \texttt{lrWGS} release ($N = 15,424$ currently; $<20$ hEDS cases so far) as case counts grow to resolve VNTRs, insertions, and complex rearrangements.
+\end{enumerate}
+
+\vspace{4pt}
+\noindent\rule{\textwidth}{0.4pt}
+{\footnotesize\color{muted}\sloppy \textbf{Reproducibility \& AoU Data Governance:} Scripts (\texttt{scripts/scan\_sv\_cnv\_matched.py}, \texttt{scripts/validate\_sv\_cnv\_hits.py}, \texttt{scripts/genotype\_sv\_from\_crams.py}, \texttt{scripts/audit\_trim52\_batch.py}) are versioned in \texttt{hEDSpace}. Aggregate results are archived in GCS under \nolinkurl{gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_refined_opt12_ge2/} (\texttt{sv\_cnv\_matched/}, \texttt{sv\_cnv\_validation/}, \texttt{sv\_cram\_replication/}, \texttt{trim52\_batch\_audit/}). All exported statistics comply with the \textit{All of Us} Data and Statistics Dissemination Policy ($\ge 20$ cell suppression, zero participant-level identifiers).}
+
+\end{document}

@@ -1,0 +1,51 @@
+# hEDSpace SV & CNV Project Decision Log
+
+This log records all key experimental, statistical, and architectural decisions for the **hEDSpace Structural Variant (SV) & Copy Number Variant (CNV)** investigation in *All of Us* Controlled Tier v9 (CDRv9). All counts and outputs strictly comply with the *All of Us* Data and Statistics Dissemination Policy ($\ge 20$ cell suppression, zero participant IDs, zero standalone `559`).
+
+---
+
+## 2026-12-02 — Initial Unbiased Autosomal SV/mCNV Scan (`AoU_srWGS_SV.v9`, 1:20 Matched)
+- **Context:** After null predictive lift from SNV/indel models and null rare SNV enrichment across 44 canonical Mendelian EDS/CTD genes (`OR = 1.098, p = 0.539`), we initiated an unbiased genome-wide SV & multiallelic CNV scan using CDRv9 `AoU_srWGS_SV.v9` (`96,405` participants; `75` hEDS cases + `1,579` 1:20 matched clean controls).
+- **Decisions & Fixes (`sv/scripts/scan_sv_cnv_matched.py`):**
+  1. Reduced PC covariates from `PC1–10` to `PC1–5` (`--vif 100`) to resolve `plink2 --glm` `VIF_TOO_HIGH` (`pc_8` VIF `62.21`) and `<10x predictor count` warnings with `75` cases.
+  2. Included `FILTER=MULTIALLELIC` alongside `PASS,.` in `bcftools view` because GATK-SV tags multiallelic `SVTYPE=CNV` (`FORMAT/CN`) sites as `MULTIALLELIC`.
+  3. Added single-pass 4-thread `bcftools view` sample subsetting down to `1,654` samples before metadata/`plink2`/mCNV scanning (`chr22` pilot cut from 18 min to 9.2 min).
+- **Outcome (`chr1–chr22`, 9.56 hrs):** Tested **`40,675` biallelic SVs** ($\lambda_{\text{GC}} = 0.6904$, 1 Bonferroni, 2 FDR $< 0.05$: `TRIM52` 351 bp DUP & `PLCB1` 82 bp DUP; 12 suggestive; plus `TPSAB1/TPSB2/TPSD1` 45.6 kb `copy_gain` DUP in top 200) and **`563` multiallelic CNVs** (null genome-wide, $\lambda_{\text{GC}} = 1.0203$, 0 FDR $< 0.05$). Archived in `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_refined_opt12_ge2/sv_cnv_matched/`.
+
+---
+
+## 2026-12-03 — Step 1 Technical QC (Full `81,249` SV Cohort) & Step 2 Clinical/Tryptase Validation
+- **Decision (`sv/scripts/validate_sv_cnv_hits.py`):** Audited the top 25 biallelic hits + `TPSAB1` across all **`81,249` natural-prevalence SV participants** (`75` cases vs. `81,174` clean controls) for GATK-SV evidence channels, control HWE, differential missingness, GQ, cryptic relatedness (`samples_relatedness.tsv`), `chr16p13.3` LD, five EHR comorbidity domains, and clinical serum tryptase.
+- **Key Outcomes:**
+  - **14/25 nominal hits filtered** as severe control HWE violations ($p < 10^{-4}$ to $10^{-71}$, e.g. `ZNF469`, `OR11H12`, `NXPE4`, `GRIK2`) or 1:20 control sampling flukes (`ZFP42`, `BMPER`, `ETNK1`).
+  - **`TPSAB1/TPSB2/TPSD1` (45.6 kb DUP)** passed every technical QC check (`depth+manta`, 4 evidence channels, HWE `p = 0.156`, 0% missing, 0 related case carriers), strengthened in 81k (`OR = 8.78, p = 3.33e-5`), was independent of `CACNA1H` (`r^2 = 0.0000`), and orthogonally validated across 500 carriers via **MCAS/anaphylaxis (`OR = 2.50, p_adj = 4.56e-3`)** and **elevated serum tryptase (`p = 9.59e-3`)**.
+  - **`TRIM52` (351 bp DUP)** and **`PLCB1` (82 bp DUP)** survived 81k (`OR = 8.21, p = 1.89e-11` and `OR = 12.00, p = 1.79e-7`, 0 related case carriers), but `TRIM52` carried `HIGH_SR_BACKGROUND = 1` and showed null clinical/tryptase enrichment across 1,415 carriers.
+
+---
+
+## 2026-12-03 — Method 1: 100% Independent 480-Case Targeted CRAM Genotyping
+- **Context:** Only `75 / 555` hEDS cases overlapped `AoU_srWGS_SV.v9`, whereas **100% (`555 / 555`)** have indexed `srWGS` CRAMs (`v9/wgs/cram/manifest.csv`).
+- **Decision (`sv/scripts/genotype_sv_from_crams.py`):** Built a parallel GCS CRAM streamer (`samtools bedcov` + `samtools view --input-fmt-option required_fields=511` with `GCS_OAUTH_TOKEN` + `GCS_REQUESTER_PAYS_PROJECT` + GRCh38 FASTA), calibrated on `254` SV-called samples (`AUC = 0.973–1.000` across all 6 SVs), and tested **all `480` independent hEDS cases vs. `960` independent matched controls**.
+- **Key Outcomes:**
+  - **`CACNA1H` (`OR = 1.08, p = 0.88`) and `BRD1` (`OR = 0.84, p = 0.62`) ruled out** as discovery winner's-curse false positives.
+  - **`TPSAB1` recovered true general-population H$\alpha$T prevalence (`4.17%` controls vs. `5.21%` independent hEDS cases, `OR = 1.25, p = 0.39`)**, demonstrating that GATK-SV (`0.31%` AF) severely under-calls segmental duplications and that `TPSAB1` has a modest unselected effect concentrated in the MCAS/tryptase-elevated subgroup.
+  - **`PLCB1` (`OR = 2.39, p = 0.153`) and `NUDT12` (`OR = 2.32, p = 0.133`)** calibrated at `AUC = 1.000` and remained directionally consistent (~2.3–2.4×) but rare/underpowered at `N = 960` controls.
+  - **`TRIM52`** replicated in Draw 1 at `7.29%` vs. `3.96%` (`OR = 1.90, p = 0.0080`), triggering an immediate AoU sequencing-metadata batch audit.
+
+---
+
+## 2026-12-04 — `TRIM52` AoU Sequencing-Metadata & Multi-Center Batch Audit
+- **Decision (`sv/scripts/audit_trim52_batch.py`):** Adjusted `TRIM52` in both the 81k discovery cohort and the 480-case independent CRAM cohort (fresh 960-control Draw 2) for `genomics_metrics.tsv` (`site_id`: `bi`/`bcm`/`uw`, 7 numeric WGS QC metrics, collection year, sample source — up to 41 covariates).
+- **Outcome:** `TRIM52` **survived all metadata adjustments** (`OR = 8.21 → 8.50, p = 1.47e-11` in discovery across all 3 genome centers; `OR = 1.38 → 1.47, p = 0.099` in Draw 2 CRAMs). However, control-draw sensitivity between Draw 1 (`OR = 1.90`) and Draw 2 (`OR = 1.38`) showed its true independent effect is modest (`OR ~ 1.4–1.6`) and requires a larger control pool. Compiled full synthesis report in `sv/report/sv_cnv_hedspace_report.pdf`.
+
+---
+
+## 2026-12-05 — New Experiment Architecture: Full-Cohort Pure-hEDS Case-First De Novo SV/CNV Discovery (`sv/PLAN.md`)
+- **Goal:** Discover **brand-new SVs & CNVs** genome-wide (autosomes + `chrX`) across the **full pure hEDS cohort** (`~555` cases, excluding Marfan and other known Mendelian CTD/chromosomal disorders from **both** cases and controls), with **zero candidate-gene pre-filtering** (100% unbiased statistical selection).
+- **Key Architectural Decisions:**
+  1. **Exclude `n = 1` singletons and `n = 2` doubletons (test all `n >= 3` recurrent SVs/CNVs):** Eliminates singleton ascertainment bias while enabling **case-only de novo calling (`Manta` + `CNVpytor` on ONLY the `~480` uncalled pure hEDS CRAMs)**—cutting compute by ~70% (~\$50–\$100 instead of ~\$250+) without full-CRAM calling on controls.
+  2. **Phase 3 Portable WGS Signature Map:** Merge all `~555` case VCFs into a consensus `n >= 3` SV/CNV map with flanking diploid windows and coverage-normalized depth/split-read calling rules (reusable on any GRCh38 WGS).
+  3. **Phase 4 Apples-to-Apples 1:20 `plink2 --glm firth-fallback`:** Apply the exact same Phase 3 CRAM genotyper to **both** the `~555` pure cases and `1:20` (`~11,000`) batch-balanced matched controls to prevent caller-mismatch bias (learned from `TPSAB1`) and rescue missed case carriers.
+  4. **Phase 5 Direct Full `~463,000`-Control CRAM Extrapolation:** Rather than relying on SNP proxies (which miss untagged/novel SVs) or partial control subsets, directly stream the Phase 3 CRAM map across **all `~463,000` clean controls** for the top ~10–25 Phase 4 hits (~\$5–\$16 across 50 preemptible workers based on our measured `1.4–6.7 CRAM/s` AoU speeds) and regenerate exact full-cohort `OR` and `P` with `M3` batch adjustment.
+  5. **Defer Unbiased Pathway Discovery:** Removed pathway discovery from the main run to keep it focused; Phase 4 saves the **full genome-wide summary-statistics table** of all tested `n >= 3` SVs/CNVs to GCS so `MAGMA`/GSEA pathway discovery can be run anytime later in ~5 minutes without re-streaming CRAMs.
+  6. **Repository Organization:** Consolidated all SV scripts (`sv/scripts/`), PDF report & figures (`sv/report/`), plan (`sv/PLAN.md`), and this decision log (`sv/DECISION_LOG.md`) into a dedicated `sv/` directory.
