@@ -27,28 +27,36 @@ CIGAR_RE = re.compile(r"(\d+)([MIDNSHP=X])")
 
 
 class MetadataTokenManager:
-    def __init__(self, refresh_sec: int = 1200) -> None:
+    def __init__(self, refresh_sec: int = 900) -> None:
         self._lock = threading.Lock()
         self._refresh_sec = refresh_sec
         self._token = ""
-        self._ts = 0.0
+        self._exp = 0.0
+
+    def invalidate(self, bad_token: str) -> None:
+        with self._lock:
+            if self._token == bad_token:
+                self._exp = 0.0
 
     def get(self) -> str:
         with self._lock:
             now = time.time()
-            if not self._token or (now - self._ts) > self._refresh_sec:
+            if not self._token or now >= self._exp:
                 env_tok = os.environ.get("GCS_OAUTH_TOKEN", "").strip()
                 if env_tok and not self._token:
                     self._token = env_tok
-                    self._ts = now
+                    self._exp = now + self._refresh_sec
                 else:
                     req = urllib.request.Request(
                         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
                         headers={"Metadata-Flavor": "Google"},
                     )
                     with urllib.request.urlopen(req, timeout=15) as resp:
-                        self._token = str(json.loads(resp.read().decode())["access_token"])
-                        self._ts = now
+                        payload = json.loads(resp.read().decode())
+                        self._token = str(payload["access_token"])
+                        ttl = int(payload.get("expires_in", 3600))
+                        # Refresh proactively at least 5 minutes before metadata TTL expiry
+                        self._exp = now + min(self._refresh_sec, max(60, ttl - 300))
             return self._token
 
 
@@ -217,6 +225,7 @@ def score_remote_cram(
             return True, out.astype(np.float16)
         except Exception:
             if attempt == 0:
+                tok_mgr.invalidate(env.get("GCS_OAUTH_TOKEN", ""))
                 env["GCS_OAUTH_TOKEN"] = tok_mgr.get()
                 time.sleep(0.5)
     return False, out.astype(np.float16)
