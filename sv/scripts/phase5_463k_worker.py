@@ -143,11 +143,13 @@ def score_remote_cram(
     env["GCS_OAUTH_TOKEN"] = tok_mgr.get()
     env["GCS_REQUESTER_PAYS_PROJECT"] = user_project
 
+    cram_arg = cram_uri if crai_uri == f"{cram_uri}.crai" else f"{cram_uri}##idx##{crai_uri}"
+
     for attempt in range(2):
         try:
             if sr_bed is not None:
                 res = subprocess.run(
-                    ["samtools", "view", "-F", "3844", "-M", "-L", str(sr_bed), "--input-fmt-option", "required_fields=511", "-X", cram_uri, crai_uri],
+                    ["samtools", "view", "-F", "3844", "-M", "-L", str(sr_bed), "--input-fmt-option", "required_fields=511", "--input-fmt-option", "no_ref=1", cram_arg],
                     env=env, capture_output=True, text=True, timeout=60,
                 )
                 if res.returncode != 0:
@@ -186,7 +188,7 @@ def score_remote_cram(
 
             if rat_bed is not None:
                 res = subprocess.run(
-                    ["samtools", "view", "-F", "3844", "-M", "-L", str(rat_bed), "--input-fmt-option", "required_fields=14", "-X", cram_uri, crai_uri],
+                    ["samtools", "view", "-F", "3844", "-M", "-L", str(rat_bed), "--input-fmt-option", "required_fields=14", "--input-fmt-option", "no_ref=1", cram_arg],
                     env=env, capture_output=True, text=True, timeout=60,
                 )
                 if res.returncode != 0:

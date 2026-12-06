@@ -68,6 +68,17 @@ This log records all key experimental, statistical, and architectural decisions 
   - Built an unbiased **`45,342`-site `n >= 3` SV/CNV catalog** across `chr1–22 + chrX` (**`1,844` on `chrX`**): `22,249` `DEL`, `4,258` `DUP`, `12,449` `INS`, `6,386` `BND` (`42,227` `Manta`-only, `2,244` `CNVpytor`-only, `871` both).
   - Partitioned into **`7,076` large CNVs (`>= 1 kb` `DEL`/`DUP`, read-depth `ratio` feature)** and **`38,266` short SVs/`INS`/`BND` (breakpoint `sr` feature)**.
 - **Phase 4 Engineering Decision (`sv/scripts/phase4_cram_worker.py` + `sv/scripts/run_phase4_1to20_dsub.py`):**
-  - Streaming `21,228` BED intervals remotely per CRAM over GCS would generate ~244M Class B API ops (~`\$100` in API fees). Instead, each Phase 4 preemptible Cloud Batch worker downloads 1 CRAM at a time to local SSD (`1` GCS `GET` via GCE metadata OAuth token + `userProject`, total `11,487` GETs = `\$0.005`), computes all `45,342` SV features in C speed via `pysam` (`count` for `7,076` large CNVs + `fetch` breakpoint soft-clips for `38,266` short SVs), deletes the CRAM immediately, and writes a compact `float16` `.npz` shard to GCS (~`\$6–\$10` total across 100 workers!).
+  - Switched from random per-SV `pysam` seeks to parallel `samtools view -M -L` (`required_fields=511` for `sr`, `required_fields=14` + 10×1 kb sampled windows for `ratio`) inside Broad's `gatk-sv/sv-pipeline` image with pure-Python 8-thread HTTP Range + `os.pwrite` CRAM downloads and `ProcessPoolExecutor` (~`53–60s` scoring/CRAM, zero GIL contention).
+
+---
+
+## 2026-12-06 — Phase 4 Complete (`35,959` SVs Tested) & Phase 5 Launched (`463,156` CRAMs)
+- **Phase 4 Outcome (`96 / 100` shards = `3,150` participants: `526` pure cases vs. `2,624` batch-balanced 1:5 controls; `sv/results/phase4_top_1to5_hits.csv`):**
+  - Screened **`35,959` SVs/CNVs** across `chr1–22 + chrX` with well-calibrated genome-wide inflation (**$\lambda_{\text{GC}} = 1.0728$**; `0` Bonferroni `< 1.39e-6`, `0` FDR `< 0.05`, **`1` FDR `< 0.10`**, `8` suggestive `< 1e-4`).
+  - Top Phase 4 hit: **`HEDS_SV_20464_chr2_DEL`** (`chr2:52,977,642–52,977,717`, `75 bp` Manta `DEL`, `OR_adj = 4.91, P = 1.85e-6, FDR q = 0.066`, `EUR OR = 4.65, EUR P = 5.98e-6`). Other suggestive loci included `HEDS_SV_42804_chr9_DUP` (`29 kb` `CNVpytor` `DUP`, `OR = 0.65, P = 1.29e-5`), `HEDS_SV_11729_chr14_DEL` (`65 bp DEL`, `OR = 2.20, P = 3.10e-5, EUR P = 7.52e-6`), and `chrX` `HEDS_SV_44402_chrX_DEL` (`6.1 kb DEL`, `OR = 0.70, P = 2.93e-4`).
+  - Selected the top **`20` clean candidates** (`miss < 5%`, `|diff_miss| < 3%`) into `data_pure_heds_sv/phase5_target_svs.tsv` and updated `sv/scripts/analyze_phase4_discovery.py` to mask `n_cases_disc < 20` as `<20` directly at export time.
+- **Phase 5 Bug Catch, Fix & Launch (`sv/scripts/phase5_463k_worker.py`, `p5-extrap---jupyter--261206-183207-27`):**
+  - Initial Phase 5 launch failed silently (`ok=0`) because `samtools 1.15.1` inside `gatk-sv/sv-pipeline` rejects `-X cram crai` together with `-L` without positional region args (`Incorrect number of arguments for -X option`). Canceled immediately, dropped `-X` (using `cram_uri` directly or `##idx##`) and added `--input-fmt-option no_ref=1`, verified `3/3` CRAMs (`60/60` finite scores in `6.8s`), and launched all **`100 / 100` Cloud Batch shards** across all **`463,156` CRAMs** (`547` cases + `462,609` pure clean controls; `n2-standard-4` SPOT, `16` threads/VM).
+
 
 

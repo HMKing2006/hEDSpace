@@ -337,6 +337,8 @@ def main() -> int:
 
     # Save full genome-wide summary stats (aggregate only, AoU >= 20 compliant) to GCS
     full_df = sv_df.copy()
+    if "n_cases_disc" in full_df.columns:
+        full_df["n_cases_disc"] = [safe_count(int(v)) for v in full_df["n_cases_disc"]]
     full_df["thresh"] = np.round(thresh_arr, 4)
     full_df["miss_case"] = np.round(miss_case_arr, 4)
     full_df["miss_ctrl"] = np.round(miss_ctrl_arr, 4)
