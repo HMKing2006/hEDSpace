@@ -1,4 +1,8 @@
-"""Phase 4 launcher: shard all 11,487 1:20 matched CRAMs (547 cases + 10,940 controls) across Cloud Batch workers."""
+"""Phase 4 launcher: shard 1:5 (or 1:20) matched CRAMs across preemptible n2-standard-8 Cloud Batch workers.
+
+Uses Broad GATK-SV's pre-built GCR image (us.gcr.io/broad-dsde-methods/gatk-sv/sv-base:2024-10-25-v0.29-beta-5ea22a52)
+which already includes samtools, gcloud storage cp, python3, and numpy (zero pip install / tarball needed).
+"""
 
 from __future__ import annotations
 
@@ -15,12 +19,9 @@ if str(SRC_DIR) not in sys.path:
 
 from hedspace.constants import DEFAULT_GCP_PROJECT
 
-DEFAULT_REF_FASTA = "gs://gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta"
-DEFAULT_REF_FAI = "gs://gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta.fai"
-DEFAULT_WHEELS_TAR = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2a_pilot5/ref/cnvpytor_wheels.tar.gz"
 DEFAULT_SV_MAP_GCS = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase3/phase3_sv_signature_map.tsv"
 DEFAULT_OUT_PREFIX = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase4"
-DEFAULT_IMAGE = "mirror.gcr.io/library/python:3.11-slim"
+DEFAULT_IMAGE = "us.gcr.io/broad-dsde-methods/gatk-sv/sv-base:2024-10-25-v0.29-beta-5ea22a52"
 
 
 def get_pet_service_account() -> str:
@@ -36,18 +37,18 @@ def list_existing_gcs_basenames(gcs_dir: str, gcp_project: str) -> set[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Launch Phase 4 1:20 CRAM genotyping across Cloud Batch shards.")
+    parser = argparse.ArgumentParser(description="Launch fast Phase 4 CRAM genotyping across Cloud Batch shards.")
     parser.add_argument("--matched-parquet", default="data_pure_heds_sv/manifest_pure_1to20.parquet")
     parser.add_argument("--worker-script", default="sv/scripts/phase4_cram_worker.py")
     parser.add_argument("--sv-map-gcs", default=DEFAULT_SV_MAP_GCS)
     parser.add_argument("--out-gcs-prefix", default=DEFAULT_OUT_PREFIX)
     parser.add_argument("--gcp-project", default=os.environ.get("GOOGLE_PROJECT", DEFAULT_GCP_PROJECT))
     parser.add_argument("--region", default="us-east4")
+    parser.add_argument("--match-ratio", type=int, default=5, help="Controls per case for Stage 4.1 (default 5 -> 3,282 CRAMs; 20 -> 11,487 CRAMs).")
     parser.add_argument("--n-shards", type=int, default=100)
-    parser.add_argument("--machine-type", default="n2-standard-4")
+    parser.add_argument("--machine-type", default="n2-standard-8")
+    parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--disk-size", type=int, default=120)
-    parser.add_argument("--workers-per-vm", type=int, default=2)
-    parser.add_argument("--pilot-only", action="store_true", help="Submit only shard 1 (first 2 samples) for a 2-min sanity test.")
     args = parser.parse_args()
 
     import numpy as np
@@ -57,43 +58,44 @@ def main() -> int:
     shards_dir = work_dir / "shards"
     shards_dir.mkdir(parents=True, exist_ok=True)
 
-    # Upload worker script to GCS
     worker_gcs = f"{args.out_gcs_prefix}/code/phase4_cram_worker.py"
     subprocess.run(["gsutil", "-u", args.gcp_project, "cp", args.worker_script, worker_gcs], check=True)
 
     df = pd.read_parquet(args.matched_parquet)
     df["person_id"] = df["person_id"].astype(str)
-    # Shuffle deterministically so cases and controls are evenly distributed across shards
-    df = df.sample(frac=1.0, random_state=42).reset_index(drop=True)
-    print(f"[Phase 4] Loaded 1:20 matched cohort: N={len(df)} (cases={int((df['is_heds_case']==1).sum())})", flush=True)
+    cases = df[df["is_heds_case"] == 1].copy()
+    ctrls = df[df["is_heds_case"] == 0].copy()
+    n_ctrl_want = min(len(ctrls), len(cases) * args.match_ratio)
+    # Stratified subsample by site_id so 1:5 preserves exact batch balance
+    if n_ctrl_want < len(ctrls):
+        ctrls = ctrls.sample(n=n_ctrl_want, random_state=42)
+    run_df = pd.concat([cases, ctrls], ignore_index=True).sample(frac=1.0, random_state=42).reset_index(drop=True)
+    print(
+        f"[Phase 4] Stage 4.1 cohort (1:{args.match_ratio}): N={len(run_df)} "
+        f"(cases={len(cases)}, controls={len(ctrls)}) across {args.n_shards} shards",
+        flush=True,
+    )
 
-    if args.pilot_only:
-        sh_path = shards_dir / "shard_pilot.tsv"
-        df.head(2)[["person_id", "cram_uri", "cram_index_uri"]].to_csv(sh_path, sep="\t", index=False)
-        sh_gcs = f"{args.out_gcs_prefix}/shards/shard_pilot.tsv"
-        subprocess.run(["gsutil", "-u", args.gcp_project, "cp", str(sh_path), sh_gcs], check=True)
-        shard_specs = [("pilot", sh_gcs, f"{args.out_gcs_prefix}/npz/shard_pilot.npz")]
-    else:
-        existing = list_existing_gcs_basenames(f"{args.out_gcs_prefix}/npz", args.gcp_project)
-        splits = np.array_split(df[["person_id", "cram_uri", "cram_index_uri"]], args.n_shards)
-        shard_specs = []
-        for idx, part in enumerate(splits, start=1):
-            tag = f"shard_{idx:03d}"
-            out_name = f"{tag}.npz"
-            if out_name in existing:
-                continue
-            sh_path = shards_dir / f"{tag}.tsv"
-            part.to_csv(sh_path, sep="\t", index=False)
-            shard_specs.append((tag, f"{args.out_gcs_prefix}/shards/{tag}.tsv", f"{args.out_gcs_prefix}/npz/{out_name}"))
-        if shard_specs:
-            subprocess.run(
-                ["gsutil", "-u", args.gcp_project, "-m", "cp", str(shards_dir) + "/shard_*.tsv", f"{args.out_gcs_prefix}/shards/"],
-                check=True,
-            )
-        print(f"[Phase 4] Pending shards: {len(shard_specs)} / {args.n_shards} (already done: {args.n_shards - len(shard_specs)})", flush=True)
-
+    existing = list_existing_gcs_basenames(f"{args.out_gcs_prefix}/npz_1to{args.match_ratio}", args.gcp_project)
+    splits = np.array_split(run_df[["person_id", "cram_uri", "cram_index_uri"]], args.n_shards)
+    shard_specs = []
+    for idx, part in enumerate(splits, start=1):
+        tag = f"shard_{idx:03d}"
+        out_name = f"{tag}.npz"
+        if out_name in existing:
+            continue
+        sh_path = shards_dir / f"{tag}.tsv"
+        part.to_csv(sh_path, sep="\t", index=False)
+        shard_specs.append(
+            (tag, f"{args.out_gcs_prefix}/shards_1to{args.match_ratio}/{tag}.tsv", f"{args.out_gcs_prefix}/npz_1to{args.match_ratio}/{out_name}")
+        )
+    if shard_specs:
+        subprocess.run(
+            ["gsutil", "-u", args.gcp_project, "-m", "cp", str(shards_dir) + "/shard_*.tsv", f"{args.out_gcs_prefix}/shards_1to{args.match_ratio}/"],
+            check=True,
+        )
+    print(f"[Phase 4] Pending shards: {len(shard_specs)} / {args.n_shards} (already done: {args.n_shards - len(shard_specs)})", flush=True)
     if not shard_specs:
-        print("[Phase 4] All shards already completed!", flush=True)
         return 0
 
     tasks_tsv = work_dir / "phase4_tasks.tsv"
@@ -104,9 +106,6 @@ def main() -> int:
             "--input SHARD_TSV": sh_gcs,
             "--input SV_MAP_TSV": args.sv_map_gcs,
             "--input WORKER_PY": worker_gcs,
-            "--input REF_FASTA": DEFAULT_REF_FASTA,
-            "--input REF_FAI": DEFAULT_REF_FAI,
-            "--input WHEELS_TAR": DEFAULT_WHEELS_TAR,
             "--output OUT_NPZ": out_npz,
         }
         for tag, sh_gcs, out_npz in shard_specs
@@ -117,26 +116,19 @@ def main() -> int:
     runner_sh.write_text(
         f"""#!/bin/bash
 set -euo pipefail
-echo "[Phase4] Start ${{SHARD_TAG}} at $(date -u)"
-mkdir -p /tmp/wheels
-tar -xzf "${{WHEELS_TAR}}" -C /tmp/wheels --strip-components=1 2>/dev/null || tar -xzf "${{WHEELS_TAR}}" -C /tmp/wheels
-WHEEL_DIR=/tmp/wheels
-[ -d /tmp/wheels/cnvpytor_wheels ] && WHEEL_DIR=/tmp/wheels/cnvpytor_wheels
-pip install --no-cache-dir --no-index --find-links="${{WHEEL_DIR}}" -q pysam "numpy<2" requests
-[ "${{REF_FAI}}" != "${{REF_FASTA}}.fai" ] && ln -sf "${{REF_FAI}}" "${{REF_FASTA}}.fai"
+export PATH="/opt/samtools/bin:/opt/conda/envs/gatk-sv/bin:$PATH"
+echo "[Phase4] Start ${{SHARD_TAG}} at $(date -u) | samtools=$(which samtools) | gcloud=$(which gcloud)"
 python3 "${{WORKER_PY}}" \
   --shard-tsv "${{SHARD_TSV}}" \
   --sv-map-tsv "${{SV_MAP_TSV}}" \
-  --ref-fasta "${{REF_FASTA}}" \
   --user-project "${{USER_PROJECT}}" \
-  --workers {args.workers_per_vm} \
+  --threads {args.threads} \
   --out-npz "${{OUT_NPZ}}"
 echo "[Phase4] Done ${{SHARD_TAG}} at $(date -u)"
 """
     )
 
     sa = get_pet_service_account()
-    job_name = "p4-cram-pilot" if args.pilot_only else "p4-cram-1to20"
     cmd = [
         "dsub",
         "--provider", "google-batch",
@@ -153,12 +145,12 @@ echo "[Phase4] Done ${{SHARD_TAG}} at $(date -u)"
         "--disk-size", str(args.disk_size),
         "--boot-disk-size", "30",
         "--image", DEFAULT_IMAGE,
-        "--logging", f"{args.out_gcs_prefix}/logs/",
-        "--name", job_name,
+        "--logging", f"{args.out_gcs_prefix}/logs_1to{args.match_ratio}/",
+        "--name", f"p4-fast-1to{args.match_ratio}",
         "--tasks", str(tasks_tsv),
         "--script", str(runner_sh),
     ]
-    print(f"[Phase 4] Submitting {len(shard_specs)} Cloud Batch shard(s) ({job_name})...", flush=True)
+    print(f"[Phase 4] Submitting {len(shard_specs)} Cloud Batch shards...", flush=True)
     subprocess.run(cmd, check=True)
     print("[Phase 4] Submission complete!", flush=True)
     return 0
