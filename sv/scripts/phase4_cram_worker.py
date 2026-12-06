@@ -18,10 +18,13 @@ import argparse
 import bisect
 import collections
 import concurrent.futures
+import json
 import os
 import re
 import subprocess
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -325,19 +328,79 @@ def score_local_cram_fast(
     return out.astype(np.float16)
 
 
+def _fetch_gce_token() -> str:
+    env_tok = os.environ.get("GCS_OAUTH_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    req = urllib.request.Request(
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+        headers={"Metadata-Flavor": "Google"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return str(json.loads(resp.read().decode())["access_token"])
+
+
+def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: int = 8, chunk_mb: int = 32) -> None:
+    """Download gs://bucket/obj via pure-Python GCE metadata OAuth + parallel HTTP Range + os.pwrite."""
+    assert uri.startswith("gs://"), f"Not a gs:// URI: {uri}"
+    bucket, obj = uri[5:].split("/", 1)
+    enc_obj = urllib.parse.quote(obj, safe="")
+    meta_url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{enc_obj}?userProject={user_project}"
+    media_url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{enc_obj}?alt=media&userProject={user_project}"
+    token = _fetch_gce_token()
+    hdrs = {"Authorization": f"Bearer {token}"}
+
+    req = urllib.request.Request(meta_url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        size = int(json.loads(resp.read().decode())["size"])
+
+    chunk_bytes = chunk_mb * 1024 * 1024
+    if size <= chunk_bytes or n_threads <= 1:
+        r2 = urllib.request.Request(media_url, headers=hdrs)
+        with urllib.request.urlopen(r2, timeout=300) as resp, dest.open("wb") as fh:
+            while True:
+                buf = resp.read(4 * 1024 * 1024)
+                if not buf:
+                    break
+                fh.write(buf)
+        return
+
+    fd = os.open(str(dest), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(fd, size)
+        ranges = [(off, min(size - 1, off + chunk_bytes - 1)) for off in range(0, size, chunk_bytes)]
+
+        def fetch_chunk(span: tuple[int, int]) -> None:
+            lo, hi = span
+            for attempt in range(3):
+                try:
+                    tok = _fetch_gce_token() if attempt > 0 else token
+                    cr = urllib.request.Request(
+                        media_url,
+                        headers={"Authorization": f"Bearer {tok}", "Range": f"bytes={lo}-{hi}"},
+                    )
+                    with urllib.request.urlopen(cr, timeout=180) as resp:
+                        data = resp.read()
+                    pos = lo
+                    view = memoryview(data)
+                    while pos - lo < len(data):
+                        n_wr = os.pwrite(fd, view[pos - lo :], pos)
+                        pos += n_wr
+                    return
+                except Exception:
+                    if attempt == 2:
+                        raise
+                    time.sleep(1.5 * (attempt + 1))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as ex:
+            list(ex.map(fetch_chunk, ranges))
+    finally:
+        os.close(fd)
+
+
 def download_cram_gcloud(cram_uri: str, crai_uri: str, cram_dest: Path, crai_dest: Path, user_project: str) -> None:
-    subprocess.run(
-        ["gcloud", "storage", "cp", f"--billing-project={user_project}", crai_uri, str(crai_dest)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["gcloud", "storage", "cp", f"--billing-project={user_project}", cram_uri, str(cram_dest)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    _gcs_download_parallel(crai_uri, crai_dest, user_project, n_threads=1)
+    _gcs_download_parallel(cram_uri, cram_dest, user_project, n_threads=8, chunk_mb=32)
 
 
 def main() -> int:

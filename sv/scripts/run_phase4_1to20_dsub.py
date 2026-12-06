@@ -21,7 +21,7 @@ from hedspace.constants import DEFAULT_GCP_PROJECT
 
 DEFAULT_SV_MAP_GCS = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase3/phase3_sv_signature_map.tsv"
 DEFAULT_OUT_PREFIX = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase4"
-DEFAULT_IMAGE = "us.gcr.io/broad-dsde-methods/gatk-sv/sv-base:2024-10-25-v0.29-beta-5ea22a52"
+DEFAULT_IMAGE = "us.gcr.io/broad-dsde-methods/gatk-sv/sv-pipeline:2024-10-25-v0.29-beta-5ea22a52"
 
 
 def get_pet_service_account() -> str:
@@ -117,7 +117,10 @@ def main() -> int:
         f"""#!/bin/bash
 set -euo pipefail
 export PATH="/opt/samtools/bin:/opt/conda/envs/gatk-sv/bin:$PATH"
-echo "[Phase4] Start ${{SHARD_TAG}} at $(date -u) | samtools=$(which samtools) | gcloud=$(which gcloud)"
+mkdir -p /mnt/data/p4_fast_work /mnt/data/tmp
+rm -rf /tmp/p4_fast_work && ln -s /mnt/data/p4_fast_work /tmp/p4_fast_work
+export TMPDIR=/mnt/data/tmp
+echo "[Phase4] Start ${{SHARD_TAG}} at $(date -u) | samtools=$(which samtools)"
 python3 "${{WORKER_PY}}" \
   --shard-tsv "${{SHARD_TSV}}" \
   --sv-map-tsv "${{SV_MAP_TSV}}" \
@@ -143,7 +146,7 @@ echo "[Phase4] Done ${{SHARD_TAG}} at $(date -u)"
         "--preemptible",
         "--machine-type", args.machine_type,
         "--disk-size", str(args.disk_size),
-        "--boot-disk-size", "30",
+        "--boot-disk-size", "40",
         "--image", DEFAULT_IMAGE,
         "--logging", f"{args.out_gcs_prefix}/logs_1to{args.match_ratio}/",
         "--name", f"p4-fast-1to{args.match_ratio}",
