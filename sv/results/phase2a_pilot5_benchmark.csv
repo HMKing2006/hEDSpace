@@ -1,0 +1,11 @@
+tool,sample_tag,elapsed_sec,elapsed_min,total_calls,pass_or_1kb_calls,chrx_calls,del_calls,dup_calls,ins_calls,bnd_calls
+Manta,pilot_2,5679,94.7,9187,8090,284,4124,378,2644,944
+Manta,pilot_3,6085,101.4,9207,8099,276,4211,395,2457,1036
+CNVpytor_1kb,pilot_1,2157,36.0,2551,2551,214,2201,350,0,0
+CNVpytor_1kb,pilot_2,1976,32.9,2138,2138,131,1720,418,0,0
+CNVpytor_1kb,pilot_3,2041,34.0,2319,2319,131,1914,405,0,0
+CNVpytor_1kb,pilot_5,2152,35.9,2249,2249,86,1732,517,0,0
+CNVpytor_10kb,pilot_1,2157,36.0,413,413,23,351,62,0,0
+CNVpytor_10kb,pilot_2,1976,32.9,405,405,17,339,66,0,0
+CNVpytor_10kb,pilot_3,2041,34.0,370,370,13,319,51,0,0
+CNVpytor_10kb,pilot_5,2152,35.9,388,388,17,315,73,0,0
