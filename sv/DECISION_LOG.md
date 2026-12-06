@@ -80,5 +80,21 @@ This log records all key experimental, statistical, and architectural decisions 
 - **Phase 5 Bug Catch, Fix & Launch (`sv/scripts/phase5_463k_worker.py`, `p5-extrap---jupyter--261206-183207-27`):**
   - Initial Phase 5 launch failed silently (`ok=0`) because `samtools 1.15.1` inside `gatk-sv/sv-pipeline` rejects `-X cram crai` together with `-L` without positional region args (`Incorrect number of arguments for -X option`). Canceled immediately, dropped `-X` (using `cram_uri` directly or `##idx##`) and added `--input-fmt-option no_ref=1`, verified `3/3` CRAMs (`60/60` finite scores in `6.8s`), and launched all **`100 / 100` Cloud Batch shards** across all **`463,156` CRAMs** (`547` cases + `462,609` pure clean controls; `n2-standard-4` SPOT, `16` threads/VM).
 
+---
+
+## 2026-12-06 — Phase 5 Complete (`N = 355,372` CRAMs) & Phase 6 Final Export
+- **Phase 5 Execution (`99 / 100` shards complete, `1` spot preemption `shard_021`, `0` running Batch jobs):**
+  - Scored **`355,372` participants** (`398` pure cases vs. **`354,974` pure clean controls**) after a brief ~15-minute `MetadataTokenManager` OAuth token-expiry window mid-run (permanently fixed in `sv/scripts/phase5_463k_worker.py` commit `67a174c` using `expires_in` TTL + retry invalidation).
+- **Top Verified Signals Surviving `M3` `genomics_metrics.tsv` Adjustment + `EUR` + All 3 AoU Genome Centers (`sv/results/phase5_full463k_verified_hits.csv`):**
+  1. **`CTNND2` (`HEDS_SV_33241_chr5_DUP` / `HEDS_SV_33464_chr5_INS`, `58 bp` intronic `chr5:10,984,536`):** Surpassed genome-wide Bonferroni (`< 1.39e-6`) with **`OR_M3 = 9.713, p = 7.98e-9`** (`OR_M0 = 9.95, p = 5.04e-9`; `EUR OR = 8.03, p = 2.91e-7`; `p_Fisher = 2.41e-5`; control freq `0.206%` / `732` controls), consistent across all 3 AoU Genome Centers (`or_bcm = 8.80`, `or_bi = 7.88`, `or_uw = 13.62`).
+  2. **`chr2p16.3` intergenic (`HEDS_SV_20464_chr2_DEL`, `75 bp` `chr2:52,977,642`):** **`OR_M3 = 3.19, p = 3.99e-6`** (`EUR OR = 3.51, p = 1.41e-6`), consistent across all 3 centers (`4.56 / 2.38 / 5.80`).
+  3. **`SEC23A` (`42 kb`, `HEDS_SV_11729_chr14_DEL`, `65 bp` `chr14:38,989,033`):** `37` (`9.30%`) cases vs. `12,678` (`3.57%`) controls, **`OR_M3 = 2.164, p = 8.81e-6`** (`EUR OR = 2.22, p = 8.62e-6`, `p_Fisher = 1.80e-7`), consistent across all 3 centers (`2.92 / 2.99 / 1.26`).
+  4. **`CATSPERB` (`0 kb`, `HEDS_SV_12052_chr14_DEL`, `66 bp` `chr14:91,668,271`):** **`OR_M3 = 3.222, p = 2.02e-5`** (`EUR OR = 3.52, p = 5.03e-6`), consistent across all 3 centers (`4.02 / 4.08 / 2.50`).
+- **Explicit Technical Caveats:**
+  - All top 4 replicated signals are short (`58–75 bp`) `sr`-scored SVs; read-level pileup/IGV audit + external biobank replication remain essential before clinical interpretation.
+  - `HEDS_SV_44402_chrX_DEL` exhibited an unadjusted vs. sex-adjusted sign flip (`OR_M3 = 0.74` vs. unadjusted `2.23 / 1.90 / 2.91` across sites) due to `XX`/`XY` `chrX` ploidy imbalance between female-predominant hEDS cases and controls, indicating that future `chrX` CNV scans should use sex-stratified (`XX`-only and `XY`-only) calling.
+- **Cleanup & Final Exports:** Verified `AoU_Jupyter_ComputeEngine_20261111` **`Stopped`** (`\$0.04/hr`), `0` running Cloud Batch jobs, `0` Dataproc clusters, exported all AoU-compliant CSVs to `sv/results/`, and updated `sv/report/sv_cnv_hedspace_report.pdf`.
+
+
 
 
