@@ -291,8 +291,8 @@ def score_local_cram_fast(
     """Score all 45,342 SVs on a local CRAM using parallel samtools -M -L sweeps."""
     out = np.full(n_svs, np.nan, dtype=np.float32)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as ex:
-        # Submit all sr + ratio partitions concurrently across all vCPUs
+    with concurrent.futures.ProcessPoolExecutor(max_workers=n_threads) as ex:
+        # Submit all sr + ratio partitions concurrently across separate Python processes (zero GIL contention)
         sr_futs = [ex.submit(run_sr_partition, cram_path, bp, sr_bisect) for _, bp in sr_beds]
         rat_futs = [ex.submit(run_ratio_partition, cram_path, bp, ratio_bisect) for _, bp in ratio_beds]
 
