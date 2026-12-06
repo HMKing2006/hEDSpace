@@ -60,3 +60,14 @@ This log records all key experimental, statistical, and architectural decisions 
   3. Empirical 4-vCPU preemptible benchmarks: **`Manta`** = `98.0 min` compute (`~8,095` `PASS` SVs/genome, `~280` on `chrX`); **`CNVpytor`** = `34.7 min` compute (`~2,314` `1 kb` CNVs, `~394` `10 kb` CNVs, `~141` on `chrX`).
 - **Phase 2B Launch Decision (`sv/scripts/run_phase2b_474cases_dsub.py`):** Upgrading Phase 2B workers to **`n2-standard-8` (`8` vCPUs, `-j 8`, `--preemptible --retries 2`)** across all **`474` uncalled pure hEDS cases** (halving per-task runtime to reduce spot preemption risk at roughly identical ~\$70–\$85 cost), saving all individual VCFs and CNVpytor tables permanently in `gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2b/{manta,cnvpytor}/`.
 
+---
+
+## 2026-12-06 — Phase 2B Complete (`471/474` Manta + `473/474` CNVpytor) & Phase 3 Unbiased `n >= 3` SV Map Built (`45,342` SVs/CNVs)
+- **Phase 2B Outcome:** `944 / 948` tasks succeeded cleanly (`471 / 474` `Manta` VCFs = `3,813,137` `PASS` calls; `473 / 474` `CNVpytor` `1 kb` tables = `180,265` high-confidence calls; only 1 spot preemption out of 948 workers).
+- **Phase 3 Outcome (`sv/scripts/build_phase3_sv_map.py`, 114.8s; `sv/results/phase3_sv_map_summary.csv`):**
+  - Built an unbiased **`45,342`-site `n >= 3` SV/CNV catalog** across `chr1–22 + chrX` (**`1,844` on `chrX`**): `22,249` `DEL`, `4,258` `DUP`, `12,449` `INS`, `6,386` `BND` (`42,227` `Manta`-only, `2,244` `CNVpytor`-only, `871` both).
+  - Partitioned into **`7,076` large CNVs (`>= 1 kb` `DEL`/`DUP`, read-depth `ratio` feature)** and **`38,266` short SVs/`INS`/`BND` (breakpoint `sr` feature)**.
+- **Phase 4 Engineering Decision (`sv/scripts/phase4_cram_worker.py` + `sv/scripts/run_phase4_1to20_dsub.py`):**
+  - Streaming `21,228` BED intervals remotely per CRAM over GCS would generate ~244M Class B API ops (~`\$100` in API fees). Instead, each Phase 4 preemptible Cloud Batch worker downloads 1 CRAM at a time to local SSD (`1` GCS `GET` via GCE metadata OAuth token + `userProject`, total `11,487` GETs = `\$0.005`), computes all `45,342` SV features in C speed via `pysam` (`count` for `7,076` large CNVs + `fetch` breakpoint soft-clips for `38,266` short SVs), deletes the CRAM immediately, and writes a compact `float16` `.npz` shard to GCS (~`\$6–\$10` total across 100 workers!).
+
+
