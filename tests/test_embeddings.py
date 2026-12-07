@@ -2,6 +2,7 @@
  
 from __future__ import annotations
  
+import faulthandler
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,9 @@ from hedspace.embeddings import (
     residualize_matrix,
 )
 import plot_variant_embeddings as pve
+ 
+# If anything crashes at the C level, print the Python stack instead of a bare "Segmentation fault".
+faulthandler.enable()
  
  
 def build_synthetic_cli_inputs(root: Path) -> list[str]:
@@ -373,6 +377,32 @@ class TestEmbeddings(unittest.TestCase):
                 self.assertIn(key, res["paths"])
                 self.assertTrue(res["paths"][key].exists())
                 self.assertGreater(res["paths"][key].stat().st_size, 200)
+ 
+    def test_umap_import_does_not_load_tensorflow(self) -> None:
+        from hedspace.embeddings import _import_umap
+ 
+        tf_loaded_before = "tensorflow" in sys.modules
+        _import_umap()
+        if not tf_loaded_before:
+            self.assertNotIn("tensorflow", sys.modules)
+ 
+    def test_parallel_failure_falls_back_to_serial(self) -> None:
+        from unittest import mock
+ 
+        from hedspace import embeddings as emb
+ 
+        rng = np.random.default_rng(3)
+        y = np.array([1] * 25 + [0] * 75, dtype=np.int64)
+        task = {
+            "task_id": 0, "Z": rng.normal(size=(100, 4)), "cov_mat": np.ones((100, 1)), "y": y,
+            "adjustment": "unadjusted", "method": "latent_pca", "seed": 1, "n_permutations": 9,
+            "perplexity": 15.0, "umap_n_neighbors": 12, "umap_min_dist": 0.2,
+        }
+        tasks = [task, {**task, "task_id": 1}]
+        with mock.patch("joblib.Parallel", side_effect=RuntimeError("simulated worker crash")):
+            out = emb.run_panel_tasks(tasks, n_jobs=2)
+        self.assertEqual(set(out), {0, 1})
+        self.assertTrue(np.isfinite(out[0]["metrics"]["knn15_cv_roc_auc"]))
  
     def test_cli_parallel_matches_serial(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

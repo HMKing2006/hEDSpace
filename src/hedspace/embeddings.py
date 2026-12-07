@@ -381,6 +381,44 @@ def combine_modalities(
     return X_comb
  
  
+_TF_MODULES = ("tensorflow", "keras", "tf_keras")
+ 
+ 
+def _import_umap() -> Any:
+    """Import umap-learn without letting it pull in TensorFlow.
+ 
+    ``import umap`` tries to import ParametricUMAP, which imports TensorFlow when it is installed (as on
+    the AoU Workbench image). TensorFlow brings its own OpenMP/oneDNN runtime, which can crash
+    (segfault) alongside scikit-learn's OpenMP t-SNE and numba. We do not use ParametricUMAP, so we
+    hide TensorFlow for the duration of the import; umap then falls back to its no-TF stub.
+    """
+    import sys
+ 
+    if "umap" in sys.modules:
+        return sys.modules["umap"]
+    hidden: dict[str, Any] = {}
+    if "tensorflow" not in sys.modules:
+        for name in _TF_MODULES:
+            if name not in sys.modules:
+                hidden[name] = None
+                sys.modules[name] = None  # type: ignore[assignment]  # makes `import name` raise ImportError
+    try:
+        import warnings
+ 
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import umap
+    except ImportError as exc:
+        raise ImportError(
+            "umap-learn is required for UMAP embeddings. Install via `pip install umap-learn`."
+        ) from exc
+    finally:
+        for name in hidden:
+            if sys.modules.get(name, "missing") is None:
+                del sys.modules[name]
+    return umap
+ 
+ 
 def compute_tsne_and_umap(
     X: np.ndarray,
     seed: int = 20261128,
@@ -420,12 +458,7 @@ def compute_tsne_and_umap(
             )
             out["tsne"] = tsne.fit_transform(X64)
         elif m_low == "umap":
-            try:
-                import umap
-            except ImportError as exc:
-                raise ImportError(
-                    "umap-learn is required for UMAP embeddings. Install via `pip install umap-learn`."
-                ) from exc
+            umap = _import_umap()
             eff_nn = int(min(int(umap_n_neighbors), max(5, n_samples - 2)))
             reducer = umap.UMAP(
                 n_components=2,
@@ -678,30 +711,81 @@ def _run_one_panel_task(task: dict[str, Any], inner_threads: int) -> dict[str, A
 _TASK_COST_ORDER = {"tsne": 0, "umap": 1, "latent_pca": 2}
  
  
-def run_panel_tasks(tasks: Sequence[dict[str, Any]], n_jobs: int | None = -1, verbose: int = 0) -> dict[Any, dict[str, Any]]:
+_WORKER_ENV_DEFAULTS = {
+    # Quiet TensorFlow if something else imports it, and disable its oneDNN thread pool.
+    "TF_CPP_MIN_LOG_LEVEL": "3",
+    "TF_ENABLE_ONEDNN_OPTS": "0",
+    # numba (used by UMAP) on its built-in workqueue layer: no OpenMP/TBB runtime to clash with.
+    "NUMBA_THREADING_LAYER": "workqueue",
+}
+ 
+ 
+def _shutdown_loky() -> None:
+    try:
+        from joblib.externals.loky import get_reusable_executor
+ 
+        get_reusable_executor().shutdown(wait=True, kill_workers=True)
+    except Exception:  # pragma: no cover - best effort cleanup
+        pass
+ 
+ 
+def run_panel_tasks(
+    tasks: Sequence[dict[str, Any]], n_jobs: int | None = -1, verbose: int = 0
+) -> dict[Any, dict[str, Any]]:
     """Run panel tasks across CPU cores with joblib/loky and return results keyed by ``task_id``.
  
     Each task dict needs: task_id, Z, cov_mat, y, adjustment, method, seed, n_permutations,
     perplexity, umap_n_neighbors, umap_min_dist. Results do not depend on ``n_jobs``: every task
-    uses its own fixed seed. Slowest tasks (t-SNE) are dispatched first for better packing, and the
-    BLAS/OpenMP threads inside each worker are capped at ``CPUs // workers`` to avoid oversubscription.
+    uses its own fixed seed. Slowest tasks (t-SNE) are dispatched first for better packing.
+ 
+    Safety: worker processes get BLAS/OpenMP/numba thread caps of ``CPUs // workers`` (so nothing
+    oversubscribes), TensorFlow is kept out of the workers, and if the process pool fails for any
+    reason (e.g. a worker crashes) the remaining work is rerun serially in this process instead.
+    Set the environment variable HEDSPACE_SERIAL=1 to force serial mode.
     """
+    import os
+ 
     tasks = list(tasks)
     if not tasks:
         return {}
     total = resolve_n_jobs(n_jobs)
+    if os.environ.get("HEDSPACE_SERIAL", "").strip() not in ("", "0"):
+        total = 1
     n_workers = max(1, min(total, len(tasks)))
     inner = max(1, total // n_workers)
     ordered = sorted(tasks, key=lambda t: _TASK_COST_ORDER.get(str(t["method"]), 3))
  
-    if n_workers == 1:
-        results = [_run_one_panel_task(t, inner) for t in ordered]
-    else:
-        from joblib import Parallel, delayed
+    results: list[dict[str, Any]] | None = None
+    if n_workers > 1:
+        from joblib import Parallel, delayed, parallel_config
  
-        results = Parallel(n_jobs=n_workers, backend="loky", verbose=verbose)(
-            delayed(_run_one_panel_task)(t, inner) for t in ordered
-        )
+        env_backup = {k: os.environ.get(k) for k in (*_WORKER_ENV_DEFAULTS, "NUMBA_NUM_THREADS")}
+        try:
+            # Workers inherit this environment when they are spawned.
+            for k, v in _WORKER_ENV_DEFAULTS.items():
+                os.environ.setdefault(k, v)
+            os.environ["NUMBA_NUM_THREADS"] = str(inner)
+            with parallel_config(backend="loky", inner_max_num_threads=inner):
+                results = Parallel(n_jobs=n_workers, verbose=verbose)(
+                    delayed(_run_one_panel_task)(t, inner) for t in ordered
+                )
+        except Exception as exc:  # TerminatedWorkerError, BrokenProcessPool, pickling errors, ...
+            print(
+                f"[Warn] Parallel run failed ({type(exc).__name__}: {exc}). Falling back to serial mode; "
+                "results are identical, just slower.",
+                flush=True,
+            )
+            results = None
+        finally:
+            for k, v in env_backup.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            _shutdown_loky()
+ 
+    if results is None:
+        results = [_run_one_panel_task(t, max(1, total)) for t in ordered]
     return {r["task_id"]: r for r in results}
  
  
