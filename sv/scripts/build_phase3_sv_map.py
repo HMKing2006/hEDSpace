@@ -40,7 +40,7 @@ PRIMARY_CHROMS = tuple(f"chr{i}" for i in range(1, 23)) + ("chrX",)
 PRIMARY_SET = set(PRIMARY_CHROMS)
 DEFAULT_PHASE2B_GCS = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2b"
 DEFAULT_REF_FAI = "/tmp/ref_hg38/Homo_sapiens_assembly38.fasta.fai"
-DEFAULT_VNTR_CATALOG_TSV = "sv/resources/coding_vntrs_grch38_734.tsv"
+DEFAULT_VNTR_CATALOG_TSV = "sv/resources/vntrs_grch38_expanded.tsv"
 
 
 def safe_count(n: int, min_cell: int = AOU_MIN_CELL_SIZE) -> int | str:
@@ -285,7 +285,7 @@ def assign_features_for_cluster(
 
 
 def parse_coding_vntr_tsv(tsv_path: Path, chrom_lens: dict[str, int]) -> list[dict[str, Any]]:
-    """Parse GRCh38 coding-VNTR TSV (e.g. Mukamel et al. 734 loci) into Phase 3 ratio rows."""
+    """Parse GRCh38 coding/regulatory VNTR TSV (e.g. expanded 4.1k or 734-locus catalog) into Phase 3 ratio rows."""
     out_rows: list[dict[str, Any]] = []
     with tsv_path.open() as fh:
         hdr_line = fh.readline()
@@ -293,6 +293,7 @@ def parse_coding_vntr_tsv(tsv_path: Path, chrom_lens: dict[str, int]) -> list[di
             return out_rows
         hdr = hdr_line.rstrip("\r\n").split("\t")
         idx = {c.strip(): i for i, c in enumerate(hdr)}
+        cat_idx = idx.get("CATEGORY")
         for row_i, line in enumerate(fh, start=1):
             p = line.rstrip("\r\n").split("\t")
             if len(p) < 7:
@@ -306,6 +307,8 @@ def parse_coding_vntr_tsv(tsv_path: Path, chrom_lens: dict[str, int]) -> list[di
             bp_e = int(p[idx["BP_END_HG38"]])
             sam_s = int(p[idx["SAMTOOLS_START_HG38"]])
             sam_e = int(p[idx["SAMTOOLS_END_HG38"]])
+            if bp_e <= bp_s or sam_e <= sam_s:
+                continue
             gene_raw = p[idx["GENE"]].strip() or f"L{row_i}"
             gene_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", gene_raw).strip("_") or f"L{row_i}"
 
@@ -316,6 +319,12 @@ def parse_coding_vntr_tsv(tsv_path: Path, chrom_lens: dict[str, int]) -> list[di
             fl_s = max(0, fl_e - 5000)
             fr_s = min(clen - 1, max(bp_e, e) + 1000)
             fr_e = min(clen, fr_s + 5000)
+            if not (fl_s < fl_e < s < e < fr_s < fr_e):
+                continue
+
+            cat_raw = p[cat_idx].strip() if (cat_idx is not None and len(p) > cat_idx) else ""
+            cat_clean = re.sub(r"[^A-Za-z0-9_-]+", "_", cat_raw).strip("_")
+            caller_tag = f"vntr_{cat_clean}" if cat_clean else "vntr_catalog"
 
             out_rows.append(
                 {
@@ -327,7 +336,7 @@ def parse_coding_vntr_tsv(tsv_path: Path, chrom_lens: dict[str, int]) -> list[di
                     "svtype": "VNTR",
                     "svlen": max(1, bp_e - bp_s),
                     "n_cases_disc": 0,
-                    "callers": "vntr_catalog",
+                    "callers": caller_tag,
                     "feature": "ratio",
                     "flank_l_start": fl_s,
                     "flank_l_end": fl_e,

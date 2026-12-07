@@ -175,6 +175,26 @@ class TestAdaptiveAndSexStratifiedCalling(unittest.TestCase):
         self.assertGreater(beta, 0.8)
         self.assertLess(pval, 1e-10)
 
+    def test_expanded_vntr_catalog_parsing_and_categories(self) -> None:
+        exp_path = REPO_ROOT / "sv" / "resources" / "vntrs_grch38_expanded.tsv"
+        rows = parse_coding_vntr_tsv(exp_path, {})
+        self.assertGreaterEqual(len(rows), 3500)
+        self.assertEqual(len({r["sv_id"] for r in rows}), len(rows))
+        self.assertEqual(len({r["locus_id"] for r in rows}), len(rows))
+
+        genes_seen = {r["sv_id"].split("_", 2)[2].rsplit("_chr", 1)[0] for r in rows}
+        for g in ("ACAN", "MUC1", "LPA", "TENT5A", "ELN", "COL6A3"):
+            self.assertIn(g, genes_seen)
+
+        callers_seen = {r["callers"] for r in rows}
+        for tag in ("vntr_coding", "vntr_eVNTR", "vntr_Promoter_poly", "vntr_UTR_poly"):
+            self.assertIn(tag, callers_seen)
+
+        for r in rows:
+            self.assertEqual(r["svtype"], "VNTR")
+            self.assertEqual(r["feature"], "ratio")
+            self.assertTrue(r["flank_l_start"] < r["flank_l_end"] < r["start"] < r["end"] < r["flank_r_start"] < r["flank_r_end"])
+
 
 if __name__ == "__main__":
     unittest.main()

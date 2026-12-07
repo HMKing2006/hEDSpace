@@ -148,7 +148,7 @@ def main() -> int:
     parser.add_argument("--skip-cnvpytor", action="store_true", help="Skip CNVpytor submission in Phase 2A/2B.")
     parser.add_argument("--skip-dysgu", action="store_true", help="Skip Dysgu submission in Phase 2A/2B.")
     parser.add_argument("--gatk-sv-union-tsv", default="", help="Optional AoU_srWGS_SV.v9 union TSV for Phase 3.")
-    parser.add_argument("--vntr-catalog-tsv", default="sv/resources/coding_vntrs_grch38_734.tsv", help="Coding VNTR GRCh38 catalog TSV for Phase 3.")
+    parser.add_argument("--vntr-catalog-tsv", default="sv/resources/vntrs_grch38_expanded.tsv", help="Expanded coding/regulatory VNTR GRCh38 catalog TSV for Phase 3.")
     parser.add_argument("--loci-mode", default="panel", choices=["panel", "all168"], help="Parascopy locus set: 18-gene panel or all 168 loci.")
     args = parser.parse_args()
 
