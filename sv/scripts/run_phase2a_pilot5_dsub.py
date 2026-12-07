@@ -180,9 +180,15 @@ export PATH="/usr/local/bin/manta/bin:$PATH"
 T0=$(date +%s)
 echo "[Manta] Start ${SAMPLE_TAG} at $(date -u)"
 mkdir -p /tmp/manta_run
-[ "${CRAI}" != "${CRAM}.crai" ] && ln -sf "${CRAI}" "${CRAM}.crai"
-[ "${REF_FAI}" != "${REF_FASTA}.fai" ] && ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
-[ "${CALL_TBI}" != "${CALL_BED}.tbi" ] && ln -sf "${CALL_TBI}" "${CALL_BED}.tbi"
+if [ "${CRAI}" != "${CRAM}.crai" ]; then
+  ln -sf "${CRAI}" "${CRAM}.crai"
+fi
+if [ "${REF_FAI}" != "${REF_FASTA}.fai" ]; then
+  ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
+fi
+if [ "${CALL_TBI}" != "${CALL_BED}.tbi" ]; then
+  ln -sf "${CALL_TBI}" "${CALL_BED}.tbi"
+fi
 configManta.py \
   --bam "${CRAM}" \
   --referenceFasta "${REF_FASTA}" \
@@ -343,8 +349,12 @@ tar -xzf "${WHEELS_TAR}" -C /tmp/dysgu_wheels
 WHEEL_DIR=/tmp/dysgu_wheels
 [ -d /tmp/dysgu_wheels/dysgu_wheels ] && WHEEL_DIR=/tmp/dysgu_wheels/dysgu_wheels
 pip install --no-cache-dir --no-index --find-links="${WHEEL_DIR}" -q dysgu==1.10.0
-[ "${CRAI}" != "${CRAM}.crai" ] && ln -sf "${CRAI}" "${CRAM}.crai"
-[ "${REF_FAI}" != "${REF_FASTA}.fai" ] && ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
+if [ "${CRAI}" != "${CRAM}.crai" ]; then
+  ln -sf "${CRAI}" "${CRAM}.crai"
+fi
+if [ "${REF_FAI}" != "${REF_FASTA}.fai" ]; then
+  ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
+fi
 zcat "${CALL_BED}" > /tmp/primary_chr1_22_X.bed
 dysgu run --mode pe --procs 4 --clean --search /tmp/primary_chr1_22_X.bed -o /tmp/dysgu.vcf "${REF_FASTA}" /tmp/dysgu_wd "${CRAM}"
 gzip -c /tmp/dysgu.vcf > "${OUT_VCF}"

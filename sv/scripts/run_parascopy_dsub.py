@@ -207,8 +207,12 @@ tar -xzf "${{MOD_TAR}}" -C /tmp/para_models
 HOM_BED=$(find /tmp/para_hom -name "*.bed.gz" | head -n 1)
 MOD_EUR=$(find /tmp/para_models -type d -name "EUR" | head -n 1)
 MOD_ROOT=$(dirname "${{MOD_EUR}}")
-[ -n "${{RCCX_GZ:-}}" ] && [ -f "${{RCCX_GZ}}" ] && cp "${{RCCX_GZ}}" /tmp/para_custom/RCCX_TNXB.gz
-[ "${{REF_FAI}}" != "${{REF_FASTA}}.fai" ] && ln -sf "${{REF_FAI}}" "${{REF_FASTA}}.fai"
+if [ -n "${{RCCX_GZ:-}}" ] && [ -f "${{RCCX_GZ}}" ]; then
+  cp "${{RCCX_GZ}}" /tmp/para_custom/RCCX_TNXB.gz
+fi
+if [ "${{REF_FAI}}" != "${{REF_FASTA}}.fai" ]; then
+  ln -sf "${{REF_FAI}}" "${{REF_FASTA}}.fai"
+fi
 python3 "${{WORKER_PY}}" \
   --shard-tsv "${{SHARD_TSV}}" \
   --loci-file "${{LOCI_TXT}}" \
@@ -298,7 +302,9 @@ pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q p
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q simpleeval intervaltree construct parasail sortedcontainers biopython
 tar -xzf "${HOM_TAR}" -C /tmp/para_hom
 HOM_BED=$(find /tmp/para_hom -name "*.bed.gz" | head -n 1)
-[ "${REF_FAI}" != "${REF_FASTA}.fai" ] && ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
+if [ "${REF_FAI}" != "${REF_FASTA}.fai" ]; then
+  ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
+fi
 
 python3 - <<'PY'
 import json, os, urllib.request
@@ -395,13 +401,16 @@ def main() -> int:
             df["ancestry_pred"] = "EUR"
         if "sex_binary" not in df.columns:
             df["sex_binary"] = (df["sex_at_birth"].astype(str).str.upper().str.startswith("F")).astype(int) if "sex_at_birth" in df.columns else 1
-        sh_path = shards_dir / "pilot_shard.tsv"
-        df[["person_id", "ancestry_pred", "sex_binary", "cram_uri", "cram_index_uri"]].to_csv(sh_path, sep="\t", index=False)
-        sh_gcs = f"{args.out_gcs_prefix}/pilot/pilot_shard.tsv"
-        subprocess.run(["gsutil", "-u", args.gcp_project, "cp", str(sh_path), sh_gcs], check=True)
+        pilot_specs = []
+        for idx, part in enumerate(np.array_split(df[["person_id", "ancestry_pred", "sex_binary", "cram_uri", "cram_index_uri"]], len(df)), start=1):
+            tag = f"pilot_{idx}"
+            sh_path = shards_dir / f"{tag}.tsv"
+            part.to_csv(sh_path, sep="\t", index=False)
+            pilot_specs.append((tag, f"{args.out_gcs_prefix}/pilot/{tag}.tsv", f"{args.out_gcs_prefix}/pilot/{tag}.npz"))
+        subprocess.run(["gsutil", "-u", args.gcp_project, "-m", "cp", str(shards_dir) + "/pilot_*.tsv", f"{args.out_gcs_prefix}/pilot/"], check=True)
         _submit_dsub_worker_shards(
             job_name="p-para-pilot",
-            shard_specs=[("pilot", sh_gcs, f"{args.out_gcs_prefix}/pilot/pilot.npz")],
+            shard_specs=pilot_specs,
             worker_gcs=worker_gcs, loci_gcs=loci_gcs, ref_gcs=ref_gcs,
             log_gcs=f"{args.out_gcs_prefix}/logs/pilot/", custom_rccx_exists=custom_rccx_exists,
             args=args, work_dir=work_dir,
