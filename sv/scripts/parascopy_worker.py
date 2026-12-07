@@ -349,7 +349,6 @@ def score_single_sample(
     in_list = sample_work / "input.list"
     in_list.write_text(f"{cram_local} {pid}\n")
 
-    mod_bed = write_modify_ref_bed(sample_work / "modify_ref.bed", pid, sex_binary, alt_contigs)
     depth_dir = sample_work / "depth"
     cn_dir = sample_work / "cn"
     if depth_dir.exists():
@@ -363,6 +362,8 @@ def score_single_sample(
         _gcs_download_parallel(cram_uri, cram_local, user_project, tok_mgr, n_threads=8, chunk_mb=32)
         dt_dl = time.time() - t_dl0
 
+        dt_d = 0.0
+        depth_ok = False
         for attempt in range(2):
             tok = tok_mgr.get()
             env = os.environ.copy()
@@ -379,18 +380,29 @@ def score_single_sample(
             if depth_bed is not None and depth_bed.exists():
                 depth_cmd.extend(["-b", str(depth_bed)])
             else:
-                depth_cmd.extend(["-g", "hg38"])
+                depth_cmd.extend(["-g", "hg38-fast"])
 
             t_d0 = time.time()
             res_d = subprocess.run(depth_cmd, env=env, capture_output=True, text=True)
             dt_d = time.time() - t_d0
-            if res_d.returncode != 0:
-                tok_mgr.invalidate(tok)
-                if attempt == 0:
-                    shutil.rmtree(depth_dir, ignore_errors=True)
-                    continue
-                print(f"  [Warn] parascopy depth failed for sample idx={sample_idx} ({res_d.stderr[-200:].strip()})", flush=True)
-                return False, {}
+            if res_d.returncode == 0:
+                depth_ok = True
+                break
+            tok_mgr.invalidate(tok)
+            if attempt == 0:
+                shutil.rmtree(depth_dir, ignore_errors=True)
+                continue
+            print(f"  [Warn] parascopy depth failed for sample idx={sample_idx} ({res_d.stderr[-200:].strip()})", flush=True)
+            return False, {}
+
+        if not depth_ok:
+            return False, {}
+
+        for attempt in range(2):
+            tok = tok_mgr.get()
+            env = os.environ.copy()
+            env["GCS_OAUTH_TOKEN"] = tok
+            env["GCS_REQUESTER_PAYS_PROJECT"] = user_project
 
             cn_cmd = [
                 "parascopy", "cn-using",
@@ -399,8 +411,9 @@ def score_single_sample(
                 "-t", str(homology_table),
                 "-f", str(ref_fasta),
                 "-d", str(depth_dir),
-                "--modify-ref", str(mod_bed),
                 "-@", str(threads),
+                "--clean", "ep",
+                "--tabix", "none",
                 "-o", str(cn_dir),
             ]
             t_cn0 = time.time()
