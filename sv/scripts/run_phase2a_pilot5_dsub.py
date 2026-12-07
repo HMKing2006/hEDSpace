@@ -344,7 +344,7 @@ echo "[CNVpytor] Done ${SAMPLE_TAG} in ${ELAPSED}s"
 set -euo pipefail
 T0=$(date +%s)
 echo "[Dysgu] Start ${SAMPLE_TAG} at $(date -u)"
-mkdir -p /tmp/dysgu_wheels && rm -rf /tmp/dysgu_wd
+mkdir -p /tmp/dysgu_wheels && rm -rf /mnt/data/dysgu_wd
 tar -xzf "${WHEELS_TAR}" -C /tmp/dysgu_wheels
 WHEEL_DIR=/tmp/dysgu_wheels
 if [ -d /tmp/dysgu_wheels/dysgu_wheels ]; then
@@ -358,7 +358,7 @@ if [ "${REF_FAI}" != "${REF_FASTA}.fai" ]; then
   ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
 fi
 zcat "${CALL_BED}" > /tmp/primary_chr1_22_X.bed
-dysgu run -x --mode pe --procs 4 --clean --search /tmp/primary_chr1_22_X.bed -o /tmp/dysgu.vcf "${REF_FASTA}" /tmp/dysgu_wd "${CRAM}"
+dysgu run -x --mode pe --procs 4 --fragment-gt False --clean --search /tmp/primary_chr1_22_X.bed -o /tmp/dysgu.vcf "${REF_FASTA}" /mnt/data/dysgu_wd "${CRAM}"
 gzip -c /tmp/dysgu.vcf > "${OUT_VCF}"
 T1=$(date +%s)
 ELAPSED=$((T1 - T0))
