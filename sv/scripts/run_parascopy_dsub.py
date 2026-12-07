@@ -283,6 +283,9 @@ def run_fit_rccx(out_gcs_prefix: str, gcp_project: str, args: argparse.Namespace
     fit_tsv_gcs = f"{ref_gcs}/custom_models/rccx_fit150.tsv"
     subprocess.run(["gsutil", "-u", gcp_project, "cp", str(fit_tsv), fit_tsv_gcs], check=True)
 
+    worker_gcs = f"{out_gcs_prefix}/code/parascopy_worker.py"
+    subprocess.run(["gsutil", "-u", gcp_project, "cp", args.worker_script, worker_gcs], check=True)
+
     sa = get_pet_service_account()
     tasks_tsv = work_dir / "fit_rccx_tasks.tsv"
     pd.DataFrame(
@@ -290,6 +293,7 @@ def run_fit_rccx(out_gcs_prefix: str, gcp_project: str, args: argparse.Namespace
             {
                 "--env USER_PROJECT": gcp_project,
                 "--input FIT_TSV": fit_tsv_gcs,
+                "--input WORKER_PY": worker_gcs,
                 "--input WHEELS_TAR": f"{ref_gcs}/parascopy_wheels.tar.gz",
                 "--input HOM_TAR": f"{ref_gcs}/GRCh38_v1.7.tar.gz",
                 "--input ALT_TXT": f"{ref_gcs}/alt_contigs.txt",
@@ -305,7 +309,8 @@ def run_fit_rccx(out_gcs_prefix: str, gcp_project: str, args: argparse.Namespace
         r"""#!/bin/bash
 set -euo pipefail
 export PATH="/opt/samtools/bin:/opt/conda/envs/gatk-sv/bin:$PATH"
-mkdir -p /tmp/pw /tmp/para_hom /tmp/fit_wd
+echo "[FitRCCX] Start at $(date -u)"
+mkdir -p /tmp/pw /tmp/para_hom /mnt/data/fit_wd
 tar -xzf "${WHEELS_TAR}" -C /tmp/pw
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q parascopy --no-deps
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q simpleeval intervaltree construct parasail sortedcontainers biopython
@@ -321,36 +326,17 @@ HOM_BED=$(find /tmp/para_hom -name "*.bed.gz" | head -n 1)
 if [ "${REF_FAI}" != "${REF_FASTA}.fai" ]; then
   ln -sf "${REF_FAI}" "${REF_FASTA}.fai"
 fi
-
-python3 - <<'PY'
-import json, os, urllib.request
-req = urllib.request.Request("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", headers={"Metadata-Flavor": "Google"})
-tok = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())["access_token"]
-open("/tmp/fit_wd/tok.txt", "w").write(tok)
-alts = [ln.strip() for ln in open(os.environ["ALT_TXT"]) if ln.strip()]
-mod = ["#CHROM\tSTART\tEND\tSAMPLES\tCN\n"] + [f"{c}\t0\tinf\t*\t0\n" for c in alts]
-in_lines = []
-with open(os.environ["FIT_TSV"]) as fh:
-    fh.readline()
-    for ln in fh:
-        pid, sex_b, cu, ci = ln.rstrip("\r\n").split("\t")
-        arg = cu if ci == f"{cu}.crai" else f"{cu}##idx##{ci}"
-        in_lines.append(f"{arg} {pid}\n")
-        if int(sex_b) == 1:
-            mod.append(f"chrY\t0\tinf\t{pid}\t0\n")
-        else:
-            mod.append(f"chrX\t0\tinf\t{pid}\t1\nchrY\t0\tinf\t{pid}\t1\n")
-open("/tmp/fit_wd/input.list", "w").writelines(in_lines)
-open("/tmp/fit_wd/modify_ref.bed", "w").writelines(mod)
-PY
-
-export GCS_OAUTH_TOKEN="$(cat /tmp/fit_wd/tok.txt)"
-export GCS_REQUESTER_PAYS_PROJECT="${USER_PROJECT}"
-parascopy depth -I /tmp/fit_wd/input.list -f "${REF_FASTA}" -g hg38 -@ 8 -o /tmp/fit_wd/depth
-parascopy cn -I /tmp/fit_wd/input.list -f "${REF_FASTA}" -t "${HOM_BED}" -d /tmp/fit_wd/depth \
-  --modify-ref /tmp/fit_wd/modify_ref.bed -r chr6:32038000-32046500::RCCX_TNXB -@ 8 -o /tmp/fit_wd/cn
-cp /tmp/fit_wd/cn/model/RCCX_TNXB.gz "${OUT_MODEL_GZ}"
-echo "[FitRCCX] Saved RCCX_TNXB.gz"
+python3 "${WORKER_PY}" \
+  --fit-tsv "${FIT_TSV}" \
+  --fit-locus-region "chr6:32038000-32046500::RCCX_TNXB" \
+  --homology-table "${HOM_BED}" \
+  --ref-fasta "${REF_FASTA}" \
+  --alt-contigs-file "${ALT_TXT}" \
+  --user-project "${USER_PROJECT}" \
+  --threads 8 \
+  --work-root /mnt/data/fit_wd \
+  --out-model-gz "${OUT_MODEL_GZ}"
+echo "[FitRCCX] Saved RCCX_TNXB.gz at $(date -u)"
 """
     )
 
@@ -361,7 +347,7 @@ echo "[FitRCCX] Saved RCCX_TNXB.gz"
         "--network", "global/networks/network",
         "--subnetwork", f"regions/{args.region}/subnetworks/subnetwork",
         "--use-private-address", "--service-account", sa,
-        "--preemptible", "--retries", "0",
+        "--preemptible", "--retries", "1",
         "--machine-type", "n2-standard-8", "--disk-size", "100", "--boot-disk-size", "30",
         "--image", DEFAULT_IMAGE, "--logging", f"{out_gcs_prefix}/logs/fit_rccx/",
         "--name", "p-para-fit-rccx", "--tasks", str(tasks_tsv), "--script", str(fit_sh),

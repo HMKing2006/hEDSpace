@@ -78,6 +78,102 @@ def write_modify_ref_bed(
     return out_path
 
 
+def build_homology_slice_bed(
+    homology_table: Path,
+    chrom: str,
+    start: int,
+    end: int,
+    out_bed: Path,
+    fai_path: Path | None = None,
+    pad_bp: int = 10000,
+) -> Path:
+    """Build merged BED of primary locus +/- pad_bp plus all homologous region2 mates."""
+    fai_lengths: dict[str, int] = {}
+    if fai_path is not None and fai_path.exists():
+        for ln in fai_path.read_text().splitlines():
+            parts = ln.split("\t")
+            if len(parts) >= 2 and parts[1].isdigit():
+                fai_lengths[parts[0]] = int(parts[1])
+
+    raw_intervals: list[tuple[str, int, int]] = [(chrom, max(0, int(start) - pad_bp), int(end) + pad_bp)]
+
+    def _consume_row(tup: list[str]) -> None:
+        if len(tup) < 3 or tup[0] != chrom:
+            return
+        s1, e1 = int(tup[1]), int(tup[2])
+        if s1 < end + 2000 and e1 > start - 2000:
+            raw_intervals.append((tup[0], max(0, s1 - pad_bp), e1 + pad_bp))
+            if len(tup) >= 7 and tup[4] != "*":
+                raw_intervals.append((tup[4], max(0, int(tup[5]) - pad_bp), int(tup[6]) + pad_bp))
+
+    used_tabix = False
+    if Path(f"{homology_table}.tbi").exists():
+        try:
+            import pysam  # optional locally; installed inside Cloud Batch container
+
+            with pysam.TabixFile(str(homology_table)) as tb:
+                for row in tb.fetch(chrom, max(0, int(start) - 2000), int(end) + 2000):
+                    if row and not row.startswith("#"):
+                        _consume_row(row.rstrip("\r\n").split("\t"))
+            used_tabix = True
+        except Exception:
+            used_tabix = False
+
+    if not used_tabix:
+        with _open_maybe_gzip(homology_table) as fh:
+            for line in fh:
+                if not line or line[0] == "#":
+                    continue
+                _consume_row(line.rstrip("\r\n").split("\t"))
+
+    by_chrom: dict[str, list[tuple[int, int]]] = {}
+    for c, s, e in raw_intervals:
+        if c in fai_lengths:
+            e = min(e, fai_lengths[c])
+        if s < e:
+            by_chrom.setdefault(c, []).append((s, e))
+
+    merged_lines: list[str] = []
+    for c in sorted(by_chrom):
+        spans = sorted(by_chrom[c])
+        cur_s, cur_e = spans[0]
+        for s, e in spans[1:]:
+            if s <= cur_e:
+                cur_e = max(cur_e, e)
+            else:
+                merged_lines.append(f"{c}\t{cur_s}\t{cur_e}\n")
+                cur_s, cur_e = s, e
+        merged_lines.append(f"{c}\t{cur_s}\t{cur_e}\n")
+
+    out_bed.parent.mkdir(parents=True, exist_ok=True)
+    out_bed.write_text("".join(merged_lines))
+    return out_bed
+
+
+def write_cohort_modify_ref_bed(
+    out_path: Path,
+    sample_sex_pairs: list[tuple[str, int]],
+    alt_contigs: list[str] | None = None,
+) -> Path:
+    """Write a cohort-wide --modify-ref BED grouping female chrY=0, male chrX/Y=1, and *_alt=0."""
+    females = [str(pid) for pid, sb in sample_sex_pairs if int(sb) == 1]
+    males = [str(pid) for pid, sb in sample_sex_pairs if int(sb) != 1]
+    lines = ["#CHROM\tSTART\tEND\tSAMPLES\tCN\n"]
+    if females:
+        lines.append(f"chrY\t0\tinf\t{','.join(females)}\t0\n")
+    if males:
+        m_csv = ",".join(males)
+        lines.append(f"chrX\t0\tinf\t{m_csv}\t1\n")
+        lines.append(f"chrY\t0\tinf\t{m_csv}\t1\n")
+    for contig in alt_contigs or []:
+        c = str(contig).strip()
+        if c:
+            lines.append(f"{c}\t0\tinf\t*\t0\n")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("".join(lines))
+    return out_path
+
+
 def _open_maybe_gzip(path: Path):
     with path.open("rb") as bf:
         magic = bf.read(2)
@@ -467,11 +563,206 @@ def cram_index_uri_fix(crai_uri: str) -> str:
     return str(crai_uri).strip()
 
 
+def _parse_region_spec(region_spec: str) -> tuple[str, int, int, str]:
+    if "::" not in region_spec or ":" not in region_spec:
+        raise ValueError(f"Expected region spec chrom:start-end::name, got {region_spec!r}")
+    coord, locus_name = region_spec.rsplit("::", 1)
+    chrom, span = coord.split(":", 1)
+    s_str, e_str = span.replace(",", "").split("-", 1)
+    start, end = int(s_str), int(e_str)
+    if start >= end:
+        raise ValueError(f"Invalid interval {start}-{end} in {region_spec!r}")
+    return chrom, start, end, locus_name
+
+
+def _redact_pids(text: str, pids: list[str]) -> str:
+    out = text
+    for pid in pids:
+        if pid:
+            out = out.replace(pid, "<SAMPLE>")
+    return out
+
+
+def run_fit_custom_locus(
+    fit_tsv: Path,
+    region_spec: str,
+    homology_table: Path,
+    ref_fasta: Path,
+    alt_contigs: list[str],
+    user_project: str,
+    threads: int,
+    out_model_gz: Path,
+    work_root: Path,
+    min_controls: int = 50,
+) -> int:
+    """Fit a custom Parascopy locus HMM cleanly by sequential CRAM localization + homologous BAM slicing."""
+    t0 = time.time()
+    chrom, start, end, locus_name = _parse_region_spec(region_spec)
+    work_root.mkdir(parents=True, exist_ok=True)
+    tmp_cram = work_root / "tmp_cram"
+    depths_root = work_root / "depths"
+    bams_root = work_root / "bams"
+    cn_dir = work_root / "cn"
+    for d in (tmp_cram, depths_root, bams_root):
+        d.mkdir(parents=True, exist_ok=True)
+    if cn_dir.exists():
+        shutil.rmtree(cn_dir, ignore_errors=True)
+
+    fai_cand = Path(f"{ref_fasta}.fai")
+    slice_bed = build_homology_slice_bed(
+        homology_table=homology_table,
+        chrom=chrom,
+        start=start,
+        end=end,
+        out_bed=work_root / "slice.bed",
+        fai_path=fai_cand if fai_cand.exists() else None,
+        pad_bp=10000,
+    )
+
+    samples: list[tuple[str, int, str, str]] = []
+    with fit_tsv.open() as fh:
+        hdr = fh.readline().rstrip("\r\n").split("\t")
+        idx = {c: i for i, c in enumerate(hdr)}
+        for line in fh:
+            p = line.rstrip("\r\n").split("\t")
+            if len(p) < 4:
+                continue
+            pid = p[idx["person_id"]]
+            sex_b = int(p[idx["sex_binary"]]) if "sex_binary" in idx else 1
+            cram_u = p[idx["cram_uri"]]
+            crai_u = p[idx["cram_index_uri"]]
+            samples.append((pid, sex_b, cram_u, crai_u))
+
+    n_total = len(samples)
+    tok_mgr = MetadataTokenManager(refresh_sec=900)
+    ok_records: list[tuple[Path, str, int, Path]] = []
+
+    for i, (pid, sex_b, cram_u, crai_u) in enumerate(samples):
+        cram_local = tmp_cram / "sample.cram"
+        crai_local = tmp_cram / "sample.cram.crai"
+        one_list = tmp_cram / "one.list"
+        depth_i = depths_root / f"s_{i}"
+        bam_i = bams_root / f"s_{i}.bam"
+        bai_i = Path(f"{bam_i}.bai")
+        try:
+            _gcs_download_parallel(crai_u, crai_local, user_project, tok_mgr, n_threads=1)
+            _gcs_download_parallel(cram_u, cram_local, user_project, tok_mgr, n_threads=8, chunk_mb=32)
+            one_list.write_text(f"{cram_local} {pid}\n")
+
+            depth_ok = False
+            for attempt in range(2):
+                if depth_i.exists():
+                    shutil.rmtree(depth_i, ignore_errors=True)
+                res_d = subprocess.run(
+                    [
+                        "parascopy", "depth",
+                        "-I", str(one_list),
+                        "-f", str(ref_fasta),
+                        "-g", "hg38-fast",
+                        "-@", str(threads),
+                        "-o", str(depth_i),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if res_d.returncode == 0:
+                    depth_ok = True
+                    break
+                if attempt == 1:
+                    err_s = _redact_pids(res_d.stderr[-300:], [pid]).strip()
+                    print(f"  [Warn] fit depth failed idx={i}: {err_s}", flush=True)
+
+            if not depth_ok:
+                continue
+
+            res_v = subprocess.run(
+                [
+                    "samtools", "view",
+                    "-@", str(threads),
+                    "-b",
+                    "-T", str(ref_fasta),
+                    "-L", str(slice_bed),
+                    "-o", str(bam_i),
+                    str(cram_local),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if res_v.returncode != 0:
+                bam_i.unlink(missing_ok=True)
+                print(f"  [Warn] samtools view failed idx={i}: {res_v.stderr[-300:].strip()}", flush=True)
+                continue
+
+            res_ix = subprocess.run(
+                ["samtools", "index", "-@", str(threads), str(bam_i)],
+                capture_output=True,
+                text=True,
+            )
+            if res_ix.returncode != 0:
+                bam_i.unlink(missing_ok=True)
+                bai_i.unlink(missing_ok=True)
+                print(f"  [Warn] samtools index failed idx={i}: {res_ix.stderr[-300:].strip()}", flush=True)
+                continue
+
+            ok_records.append((bam_i, pid, sex_b, depth_i))
+        except Exception as exc:
+            shutil.rmtree(depth_i, ignore_errors=True)
+            bam_i.unlink(missing_ok=True)
+            bai_i.unlink(missing_ok=True)
+            print(f"  [Warn] sample idx={i} skipped ({type(exc).__name__})", flush=True)
+        finally:
+            cram_local.unlink(missing_ok=True)
+            crai_local.unlink(missing_ok=True)
+            one_list.unlink(missing_ok=True)
+
+        if (i + 1) % 10 == 0 or (i + 1) == n_total:
+            el = time.time() - t0
+            print(
+                f"[FitCustom] {i + 1}/{n_total} processed (ok={len(ok_records)}, avg={el / (i + 1):.1f}s/CRAM)",
+                flush=True,
+            )
+
+    if len(ok_records) < min_controls:
+        raise RuntimeError(f"Only {len(ok_records)} controls succeeded (need >= {min_controls}) for {locus_name}")
+
+    in_list = work_root / "input.list"
+    in_list.write_text("".join(f"{bam} {pid}\n" for bam, pid, _sb, _d in ok_records))
+    mod_bed = write_cohort_modify_ref_bed(
+        work_root / "modify_ref.bed",
+        [(pid, sb) for _bam, pid, sb, _d in ok_records],
+        alt_contigs=alt_contigs,
+    )
+    depth_args = [str(d) for _bam, _pid, _sb, d in ok_records]
+    cn_cmd = [
+        "parascopy", "cn",
+        "-I", str(in_list),
+        "-f", str(ref_fasta),
+        "-t", str(homology_table),
+        "-d", *depth_args,
+        "--modify-ref", str(mod_bed),
+        "--tabix", "none",
+        "-r", region_spec,
+        "-@", str(threads),
+        "-o", str(cn_dir),
+    ]
+    res_c = subprocess.run(cn_cmd, capture_output=True, text=True)
+    model_gz = cn_dir / "model" / f"{locus_name}.gz"
+    if res_c.returncode != 0 or not model_gz.exists():
+        all_pids = [pid for _bam, pid, _sb, _d in ok_records]
+        err_tail = _redact_pids(res_c.stderr[-2500:], all_pids).strip()
+        raise RuntimeError(f"parascopy cn failed (rc={res_c.returncode}, model_exists={model_gz.exists()}):\n{err_tail}")
+
+    out_model_gz.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(model_gz, out_model_gz)
+    print(f"[FitCustom] Saved {locus_name} model using {len(ok_records)} controls in {time.time() - t0:.1f}s", flush=True)
+    return 0
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sharded Parascopy CRAM worker (agCN & psCN).")
-    parser.add_argument("--shard-tsv", required=True)
-    parser.add_argument("--loci-file", required=True)
-    parser.add_argument("--models-dir", required=True)
+    parser = argparse.ArgumentParser(description="Sharded Parascopy CRAM worker (agCN/psCN & custom HMM fitting).")
+    parser.add_argument("--shard-tsv", default="")
+    parser.add_argument("--loci-file", default="")
+    parser.add_argument("--models-dir", default="")
     parser.add_argument("--custom-models-dir", default="")
     parser.add_argument("--homology-table", required=True)
     parser.add_argument("--ref-fasta", required=True)
@@ -479,16 +770,40 @@ def main() -> int:
     parser.add_argument("--user-project", required=True)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--depth-bed", default="")
-    parser.add_argument("--out-npz", required=True)
+    parser.add_argument("--out-npz", default="")
+    parser.add_argument("--fit-tsv", default="")
+    parser.add_argument("--fit-locus-region", default="")
+    parser.add_argument("--out-model-gz", default="")
+    parser.add_argument("--work-root", default="/mnt/data/fit_wd")
+    parser.add_argument("--min-controls", type=int, default=50)
     args = parser.parse_args()
 
     t0 = time.time()
-    loci = [ln.strip() for ln in Path(args.loci_file).read_text().splitlines() if ln.strip()]
     alt_contigs = (
         [ln.strip() for ln in Path(args.alt_contigs_file).read_text().splitlines() if ln.strip()]
         if args.alt_contigs_file and Path(args.alt_contigs_file).exists()
         else []
     )
+    if args.fit_tsv:
+        if not args.fit_locus_region or not args.out_model_gz:
+            parser.error("--fit-tsv requires --fit-locus-region and --out-model-gz")
+        return run_fit_custom_locus(
+            fit_tsv=Path(args.fit_tsv),
+            region_spec=args.fit_locus_region,
+            homology_table=Path(args.homology_table),
+            ref_fasta=Path(args.ref_fasta),
+            alt_contigs=alt_contigs,
+            user_project=args.user_project,
+            threads=args.threads,
+            out_model_gz=Path(args.out_model_gz),
+            work_root=Path(args.work_root),
+            min_controls=args.min_controls,
+        )
+
+    if not args.shard_tsv or not args.loci_file or not args.models_dir or not args.out_npz:
+        parser.error("Shard mode requires --shard-tsv, --loci-file, --models-dir, and --out-npz")
+
+    loci = [ln.strip() for ln in Path(args.loci_file).read_text().splitlines() if ln.strip()]
     custom_dir = Path(args.custom_models_dir) if args.custom_models_dir and Path(args.custom_models_dir).exists() else None
     depth_bed = Path(args.depth_bed) if args.depth_bed and Path(args.depth_bed).exists() else None
 

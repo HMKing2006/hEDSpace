@@ -18,8 +18,10 @@ if str(SV_SCRIPTS_DIR) not in sys.path:
 from analyze_parascopy_cn import summarize_cn_binary_counts
 from parascopy_worker import (
     CTD_IMMUNE_PANEL,
+    build_homology_slice_bed,
     parse_parascopy_res_samples,
     route_ancestry_model,
+    write_cohort_modify_ref_bed,
     write_modify_ref_bed,
 )
 
@@ -98,6 +100,60 @@ class TestParascopyHelpers(unittest.TestCase):
         self.assertEqual(res["case_call_pct"], "<20")
         self.assertEqual(res["ctrl_calls"], 25)
         self.assertEqual(res["ctrl_call_pct"], 12.5)
+
+    def test_build_homology_slice_bed_and_cohort_modify_ref(self) -> None:
+        hom_rows = [
+            "#chrom1\tstart1\tend1\tstrand\tchrom2\tstart2\tend2\tinfo",
+            # Primary overlap -> keeps chr6 primary, chr6 mate (merged), and chr6_alt mate
+            "chr6\t32039000\t32045000\t+\tchr6\t31972000\t31978000\tid=1",
+            "chr6\t32040000\t32046000\t-\tchr6_GL000251v2_alt\t3300000\t3308000\tid=2",
+            # TangledRegion ('*') near target should not emit region2
+            "chr6\t32041000\t32042000\t+\t*\t0\t0\t*",
+            # Far-away non-overlapping chr6 record & other chrom must be excluded
+            "chr6\t100000\t105000\t+\tchr6\t200000\t205000\tid=3",
+            "chr16\t1225000\t1230000\t+\tchr16\t1240000\t1245000\tid=4",
+        ]
+        fai_rows = [
+            "chr6\t170805979\t0\t60\t61",
+            "chr6_GL000251v2_alt\t3312000\t0\t60\t61",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            hom_gz = tdir / "hom.bed.gz"
+            with gzip.open(hom_gz, "wt") as fh:
+                fh.write("\n".join(hom_rows) + "\n")
+            fai = tdir / "ref.fai"
+            fai.write_text("\n".join(fai_rows) + "\n")
+            out_bed = build_homology_slice_bed(
+                homology_table=hom_gz,
+                chrom="chr6",
+                start=32038000,
+                end=32046500,
+                out_bed=tdir / "slice.bed",
+                fai_path=fai,
+                pad_bp=10000,
+            )
+            bed_lines = out_bed.read_text().splitlines()
+
+            mod_bed = write_cohort_modify_ref_bed(
+                out_path=tdir / "cohort_mod.bed",
+                sample_sex_pairs=[("F1", 1), ("M1", 0), ("F2", 1), ("M2", 0)],
+                alt_contigs=["chr6_GL000251v2_alt"],
+            )
+            mod_lines = mod_bed.read_text().splitlines()
+
+        self.assertEqual(
+            bed_lines,
+            [
+                "chr6\t31962000\t31988000",
+                "chr6\t32028000\t32056500",
+                "chr6_GL000251v2_alt\t3290000\t3312000",
+            ],
+        )
+        self.assertIn("chrY\t0\tinf\tF1,F2\t0", mod_lines)
+        self.assertIn("chrX\t0\tinf\tM1,M2\t1", mod_lines)
+        self.assertIn("chrY\t0\tinf\tM1,M2\t1", mod_lines)
+        self.assertIn("chr6_GL000251v2_alt\t0\tinf\t*\t0", mod_lines)
 
 
 if __name__ == "__main__":
