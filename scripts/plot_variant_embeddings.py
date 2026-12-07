@@ -1,58 +1,58 @@
 """Generate t-SNE and UMAP embeddings for SNPs/Indels, SVs/CNVs, and combined variant matrices.
-
+ 
 Produces:
   1. Workbench-internal individual scatter plots + confounder diagnostics under ``outputs/embeddings/``.
   2. AoU-compliant exportable 2D KDE contour density plots under ``results/figures/`` and
      quantitative separation metrics under ``results/tables/``.
 """
-
+ 
 from __future__ import annotations
-
+ 
 import argparse
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
-
+ 
 import numpy as np
 from scipy import sparse
-
+ 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-
+ 
 from hedspace.compliance import check_dataframe_aou_compliance
 from hedspace.constants import AOU_MIN_CELL_SIZE, DEFAULT_GCP_PROJECT
 from hedspace.embeddings import (
     build_covariate_design,
     combine_modalities,
-    compute_tsne_and_umap,
     derive_sex_binary,
-    evaluate_embedding_separation,
     plot_aou_compliant_density_grid,
     plot_confounder_diagnostics,
     plot_workbench_scatter_grid,
     preprocess_sparse_modality,
     preprocess_sv_matrix,
-    residualize_matrix,
+    resolve_n_jobs,
+    run_panel_tasks,
 )
-
+ 
 DEFAULT_SV_NPZ_GCS = (
     "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase4/npz_1to5"
 )
 DEFAULT_SV_MAP_GCS = (
     "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase3/phase3_sv_signature_map.tsv"
 )
-
-
+ 
+ 
 def _read_table(path: Path, columns: list[str] | None = None) -> Any:
     """Read parquet, csv, or tsv table, falling back to .csv/.tsv sibling if needed."""
     import pandas as pd
-
+ 
     p = Path(path)
     if not p.exists() and p.suffix == ".parquet":
         for alt_ext in (".csv", ".tsv"):
@@ -62,7 +62,7 @@ def _read_table(path: Path, columns: list[str] | None = None) -> Any:
                 break
     if not p.exists():
         raise FileNotFoundError(f"Table not found: {path}")
-
+ 
     suf = p.suffix.lower()
     if suf == ".parquet":
         return pd.read_parquet(p, columns=columns)
@@ -70,8 +70,8 @@ def _read_table(path: Path, columns: list[str] | None = None) -> Any:
     if columns is not None:
         return pd.read_csv(p, sep=sep, usecols=lambda c: c in set(columns))
     return pd.read_csv(p, sep=sep)
-
-
+ 
+ 
 def _resolve_existing_path(explicit: str | None, candidates: tuple[str, ...]) -> Path | None:
     if explicit is not None:
         p = Path(explicit)
@@ -89,8 +89,8 @@ def _resolve_existing_path(explicit: str | None, candidates: tuple[str, ...]) ->
             if alt.exists():
                 return alt
     return None
-
-
+ 
+ 
 def _normalize_manifest(df: Any) -> Any:
     df = df.copy()
     df["person_id"] = df["person_id"].astype(str)
@@ -99,15 +99,15 @@ def _normalize_manifest(df: Any) -> Any:
     df["label"] = df["label"].astype(int)
     df["sex_binary"] = derive_sex_binary(df)
     return df
-
-
+ 
+ 
 def _apply_cohort_filter(df: Any, cohort: str) -> Any:
     if cohort == "eur_only" and "ancestry_pred" in df.columns:
         mask = df["ancestry_pred"].astype(str).str.upper() == "EUR"
         return df.loc[mask].copy().reset_index(drop=True)
     return df.reset_index(drop=True)
-
-
+ 
+ 
 def _align_sparse_to_ids(
     X_raw: sparse.csr_matrix,
     samples_df: Any,
@@ -127,12 +127,12 @@ def _align_sparse_to_ids(
     if not row_order:
         raise KeyError(f"Zero overlapping participants found in {source_name}.")
     return X_raw[row_order], np.asarray(keep_manifest_idx, dtype=np.int64)
-
-
+ 
+ 
 def _slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-
-
+ 
+ 
 def _maybe_download_sv_assets(
     sv_npz_dir: Path,
     sv_map_tsv: Path,
@@ -157,8 +157,8 @@ def _maybe_download_sv_assets(
             ["gsutil", "-u", gcp_project, "-m", "cp", f"{sv_npz_gcs}/shard_*.npz", str(sv_npz_dir) + "/"],
             check=False,
         )
-
-
+ 
+ 
 def _load_sv_shards(sv_npz_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     shard_files = sorted(sv_npz_dir.glob("shard_*.npz"))
     if not shard_files:
@@ -175,18 +175,40 @@ def _load_sv_shards(sv_npz_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     if not pids_list:
         raise ValueError(f"All SV shards in {sv_npz_dir} had ok=0.")
     return np.concatenate(pids_list), np.vstack(scores_list)
-
-
+ 
+ 
+_METRIC_COL_ORDER = (
+    "modality",
+    "adjustment",
+    "method",
+    "space",
+    "cohort",
+    "n_cases",
+    "n_controls",
+    "n_total",
+    "n_raw_features",
+    "n_kept_features",
+    "n_latent_dims",
+    "silhouette_case_ctrl",
+    "knn15_cv_roc_auc",
+    "knn15_cv_pr_auc",
+    "linear_cv_roc_auc",
+    "linear_cv_pr_auc",
+    "energy_distance",
+    "energy_perm_p",
+)
+ 
+ 
 def _safe_cell_value(val: int, min_cell: int) -> int | str:
     if 0 < int(val) < int(min_cell):
         return f"<{min_cell}"
     return int(val)
-
-
+ 
+ 
 def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     """Load available SNP/Indel & SV modalities, compute t-SNE & UMAP, evaluate, and plot."""
     import pandas as pd
-
+ 
     sv_manifest_path = _resolve_existing_path(
         args.sv_manifest,
         ("data_pure_heds_sv/manifest_pure_1to20.parquet",),
@@ -204,7 +226,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         args.splits,
         ("data/cv_splits_v1.parquet", "data_refined_opt12_ge2/cv_splits_v1.parquet"),
     )
-
+ 
     sv_manifest = (
         _apply_cohort_filter(_normalize_manifest(_read_table(sv_manifest_path)), args.cohort)
         if sv_manifest_path and sv_manifest_path.exists()
@@ -223,16 +245,16 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         raise FileNotFoundError(
             "No cohort manifest found. Provide --sv-manifest and/or --snp-manifest."
         )
-
+ 
     splits_df = _read_table(splits_path, columns=["person_id", "outer_fold"]) if splits_path and splits_path.exists() else None
     if splits_df is not None:
         splits_df["person_id"] = splits_df["person_id"].astype(str)
-
+ 
     # Store ready modalities as dicts:
     # {name, manifest_df, Z, stats, pid_to_row}
     modalities: list[dict[str, Any]] = []
     latent_by_key: dict[str, dict[str, Any]] = {}
-
+ 
     # 1. Stage 3 Rare Coding SNPs/Indels (Unbiased — zero label screening)
     s3_dir = Path(args.stage3_dir)
     s3_samp_path = _resolve_existing_path(str(s3_dir / "stage3_samples.parquet"), ())
@@ -247,7 +269,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             X_s3_raw = (X_plof + X_mis).tocsr()
         else:
             X_s3_raw = X_plof
-
+ 
         try:
             X_s3_aligned, keep_idx = _align_sparse_to_ids(
                 X_s3_raw, s3_samples, snp_manifest["person_id"].to_numpy(), str(s3_samp_path)
@@ -270,7 +292,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             print(f"[Loaded] {mod_name}: N={len(sub_man)}, kept={st_s3['n_kept_features']}", flush=True)
         except Exception as exc:
             print(f"[Skip] Stage 3 Rare Coding: {exc}", flush=True)
-
+ 
     # 2. Stage 1 Common ACAF (Held-Out Fold k ONLY — leak-free)
     acaf_dir = Path(args.acaf_dir)
     r2_tag = f"{float(args.acaf_ld_r2):g}".replace(".", "p")
@@ -319,7 +341,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     print(f"[Loaded] {mod_name}: N={len(sub_man)}, kept={st_s1['n_kept_features']}", flush=True)
                 except Exception as exc:
                     print(f"[Skip] Stage 1 Common ACAF: {exc}", flush=True)
-
+ 
     # 3. Stage 2 Exome Coding (Held-Out Fold k ONLY — leak-free)
     s2_dir = Path(args.stage2_dir)
     s2_npz_path = s2_dir / "stage2_nonsynonymous_plus_lof_dosage_sum.npz"
@@ -374,13 +396,13 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     print(f"[Loaded] {mod_name}: N={len(sub_man)}, kept={st_s2['n_kept_features']}", flush=True)
                 except Exception as exc:
                     print(f"[Skip] Stage 2 Exome Coding: {exc}", flush=True)
-
+ 
     # 4. SVs/CNVs (Phase 4 CRAM Matrix)
     sv_npz_dir = Path(args.sv_npz_dir)
     sv_map_tsv = Path(args.sv_map_tsv)
     if args.download_sv:
         _maybe_download_sv_assets(sv_npz_dir, sv_map_tsv, args.sv_npz_gcs, args.sv_map_gcs, args.gcp_project)
-
+ 
     if sv_map_tsv.exists() and sv_npz_dir.exists() and list(sv_npz_dir.glob("shard_*.npz")):
         assert sv_manifest is not None
         try:
@@ -394,7 +416,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             sv_mat_aligned = sv_mat[row_idx]
             ctrl_mask = sub_sv_man["label"].to_numpy(dtype=np.int64) == 0
             sex_bin = sub_sv_man["sex_binary"].to_numpy(dtype=np.int64)
-
+ 
             Z_sv, st_sv = preprocess_sv_matrix(
                 sv_mat_aligned,
                 sv_df,
@@ -423,7 +445,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             print(f"[Skip] SVs/CNVs: {exc}", flush=True)
     else:
         print(f"[Skip] SVs/CNVs: missing {sv_map_tsv} or shards in {sv_npz_dir}", flush=True)
-
+ 
     # 5. Combined Multimodal Embeddings
     if "stage3" in latent_by_key and "sv" in latent_by_key:
         r_s3 = latent_by_key["stage3"]
@@ -452,7 +474,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
             print(f"[Built] {mod_name}: N={len(comb_man)}, dims={Z_comb.shape[1]}", flush=True)
-
+ 
     if "stage1" in latent_by_key and "stage3" in latent_by_key and "sv" in latent_by_key:
         r_s1 = latent_by_key["stage1"]
         r_s3 = latent_by_key["stage3"]
@@ -492,7 +514,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
             print(f"[Built] {mod_name}: N={len(comb_man)}, dims={Z_comb.shape[1]}", flush=True)
-
+ 
     # Fallback if only SVs were loaded alongside manifest PCs (no Stage 1-3 matrices on disk)
     if "sv" in latent_by_key and "stage3" not in latent_by_key and "stage1" not in latent_by_key:
         r_sv = latent_by_key["sv"]
@@ -517,90 +539,104 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     "pid_to_row": r_sv["pid_to_row"],
                 }
             )
-
+ 
     if not modalities:
         raise RuntimeError(
             "No variant modalities could be loaded. Ensure Stage 1/2/3 matrices and/or Phase 4 SV shards are available."
         )
-
+ 
     out_dir = Path(args.out_dir)
     results_dir = Path(args.results_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / "figures").mkdir(parents=True, exist_ok=True)
     (results_dir / "tables").mkdir(parents=True, exist_ok=True)
-
+ 
     metric_rows: list[dict[str, Any]] = []
     panels_by_adj: dict[str, list[dict[str, Any]]] = {"unadjusted": [], "covariate_residualized": []}
     diag_source: tuple[str, Any, dict[str, np.ndarray]] | None = None
-
-    for mod in modalities:
+ 
+    # Build one task per (modality, adjustment, method). Latent-PCA scoring is its own task so it can
+    # overlap with the slower t-SNE/UMAP fits. Tasks run in parallel across CPUs (--n-jobs).
+    methods = [str(m).lower() for m in args.methods]
+    tasks: list[dict[str, Any]] = []
+    for m_i, mod in enumerate(modalities):
+        man_df = mod["manifest_df"]
+        y = man_df["label"].to_numpy(dtype=np.int64)
+        cov_mat = build_covariate_design(man_df, max_pcs=16)
+        for adj in ("unadjusted", "covariate_residualized"):
+            for mth in ["latent_pca", *methods]:
+                tasks.append(
+                    {
+                        "task_id": (m_i, adj, mth),
+                        "Z": mod["Z"],
+                        "cov_mat": cov_mat,
+                        "y": y,
+                        "adjustment": adj,
+                        "method": mth,
+                        "seed": args.seed,
+                        "n_permutations": args.n_permutations,
+                        "perplexity": args.perplexity,
+                        "umap_n_neighbors": args.umap_n_neighbors,
+                        "umap_min_dist": args.umap_min_dist,
+                    }
+                )
+ 
+    n_workers = resolve_n_jobs(args.n_jobs)
+    print(
+        f"[Run] {len(tasks)} panel tasks ({len(modalities)} modalities x 2 adjustments x "
+        f"{1 + len(methods)} spaces) on {min(n_workers, len(tasks))} parallel workers...",
+        flush=True,
+    )
+    t_start = time.perf_counter()
+    task_results = run_panel_tasks(tasks, n_jobs=args.n_jobs, verbose=5 if n_workers > 1 else 0)
+    print(f"[Run] Panel tasks finished in {time.perf_counter() - t_start:.1f}s", flush=True)
+ 
+    # Assemble outputs in the original deterministic order.
+    for m_i, mod in enumerate(modalities):
         man_df = mod["manifest_df"]
         y = man_df["label"].to_numpy(dtype=np.int64)
         n_cases = int((y == 1).sum())
         n_ctrls = int((y == 0).sum())
-        cov_mat = build_covariate_design(man_df, max_pcs=16)
-
+ 
         for adj in ("unadjusted", "covariate_residualized"):
-            if adj == "unadjusted":
-                X_in = mod["Z"]
-            else:
-                X_in = residualize_matrix(mod["Z"], cov_mat)
-
-            # Evaluate pre-embedding latent PCA separation
-            latent_m = evaluate_embedding_separation(
-                X_in, y, seed=args.seed, n_permutations=args.n_permutations
-            )
-            metric_rows.append(
-                {
-                    "modality": mod["name"],
-                    "adjustment": adj,
-                    "method": "latent_pca",
-                    "space": "latent",
-                    "cohort": args.cohort,
-                    "n_cases": _safe_cell_value(n_cases, AOU_MIN_CELL_SIZE),
-                    "n_controls": _safe_cell_value(n_ctrls, AOU_MIN_CELL_SIZE),
-                    "n_total": _safe_cell_value(len(man_df), AOU_MIN_CELL_SIZE),
-                    "n_raw_features": mod["stats"]["n_raw_features"],
-                    "n_kept_features": mod["stats"]["n_kept_features"],
-                    "n_latent_dims": X_in.shape[1],
-                    **latent_m,
-                }
-            )
-
-            coords_map = compute_tsne_and_umap(
-                X_in,
-                seed=args.seed,
-                perplexity=args.perplexity,
-                umap_n_neighbors=args.umap_n_neighbors,
-                umap_min_dist=args.umap_min_dist,
-                methods=args.methods,
-            )
-
-            coords_df = pd.DataFrame(
-                {"person_id": man_df["person_id"].to_numpy(), "label": y}
-            )
-            for mth, coords in coords_map.items():
+            base_row = {
+                "modality": mod["name"],
+                "adjustment": adj,
+                "cohort": args.cohort,
+                "n_cases": _safe_cell_value(n_cases, AOU_MIN_CELL_SIZE),
+                "n_controls": _safe_cell_value(n_ctrls, AOU_MIN_CELL_SIZE),
+                "n_total": _safe_cell_value(len(man_df), AOU_MIN_CELL_SIZE),
+                "n_raw_features": mod["stats"]["n_raw_features"],
+                "n_kept_features": mod["stats"]["n_kept_features"],
+            }
+            latent_res = task_results[(m_i, adj, "latent_pca")]
+            row = {
+                **base_row,
+                "method": "latent_pca",
+                "space": "latent",
+                "n_latent_dims": latent_res["n_latent_dims"],
+                **latent_res["metrics"],
+            }
+            # Keep the original CSV column order.
+            metric_rows.append({k: row[k] for k in _METRIC_COL_ORDER if k in row})
+ 
+            coords_map: dict[str, np.ndarray] = {}
+            coords_df = pd.DataFrame({"person_id": man_df["person_id"].to_numpy(), "label": y})
+            for mth in methods:
+                res = task_results[(m_i, adj, mth)]
+                coords = res["coords"]
+                sep_m = res["metrics"]
+                coords_map[mth] = coords
                 coords_df[f"{mth}_1"] = coords[:, 0]
                 coords_df[f"{mth}_2"] = coords[:, 1]
-                sep_m = evaluate_embedding_separation(
-                    coords, y, seed=args.seed, n_permutations=args.n_permutations
-                )
-                metric_rows.append(
-                    {
-                        "modality": mod["name"],
-                        "adjustment": adj,
-                        "method": mth,
-                        "space": "2d_embedding",
-                        "cohort": args.cohort,
-                        "n_cases": _safe_cell_value(n_cases, AOU_MIN_CELL_SIZE),
-                        "n_controls": _safe_cell_value(n_ctrls, AOU_MIN_CELL_SIZE),
-                        "n_total": _safe_cell_value(len(man_df), AOU_MIN_CELL_SIZE),
-                        "n_raw_features": mod["stats"]["n_raw_features"],
-                        "n_kept_features": mod["stats"]["n_kept_features"],
-                        "n_latent_dims": X_in.shape[1],
-                        **sep_m,
-                    }
-                )
+                row = {
+                    **base_row,
+                    "method": mth,
+                    "space": "2d_embedding",
+                    "n_latent_dims": res["n_latent_dims"],
+                    **sep_m,
+                }
+                metric_rows.append({k: row[k] for k in _METRIC_COL_ORDER if k in row})
                 panels_by_adj[adj].append(
                     {
                         "modality": mod["name"],
@@ -611,13 +647,13 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                         "metrics": sep_m,
                     }
                 )
-
+ 
             coords_out = out_dir / f"embedding_coords_{_slugify(mod['name'])}_{adj}.csv"
             coords_df.to_csv(coords_out, index=False)
-
+ 
             if adj == "unadjusted" and (diag_source is None or mod["key"].startswith("combined")):
                 diag_source = (mod["name"], man_df, coords_map)
-
+ 
     # Save Workbench-internal scatter & confounder diagnostic figures
     written_paths: dict[str, Path] = {}
     for adj, fig_name in (
@@ -631,7 +667,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 title=f"hEDS vs. Control Variant Embeddings ({adj.replace('_', ' ').title()}, {args.cohort})",
             )
             written_paths[f"scatter_{adj}"] = p_fig
-
+ 
     if diag_source is not None:
         diag_name, diag_man, diag_coords = diag_source
         p_diag = plot_confounder_diagnostics(
@@ -641,7 +677,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             title=f"Confounder Diagnostics — {diag_name}",
         )
         written_paths["confounder_diagnostics"] = p_diag
-
+ 
     # Save AoU-compliant KDE contour density plot (only panels meeting >= 20 cases & controls)
     aou_panels: list[dict[str, Any]] = []
     for rec in panels_by_adj["unadjusted"] + panels_by_adj["covariate_residualized"]:
@@ -667,7 +703,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             f"[Warn] No panels met AoU minimum cell size (>={AOU_MIN_CELL_SIZE} cases & controls) for exportable density figure.",
             flush=True,
         )
-
+ 
     metrics_df = pd.DataFrame(metric_rows)
     check_dataframe_aou_compliance(
         metrics_df,
@@ -677,7 +713,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     metrics_csv = results_dir / "tables" / "variant_embedding_separation.csv"
     metrics_df.to_csv(metrics_csv, index=False)
     written_paths["separation_table"] = metrics_csv
-
+ 
     # Print summary table
     print("\n=== Variant Embedding Case/Control Separation Summary ===", flush=True)
     for _, row in metrics_df.iterrows():
@@ -687,7 +723,7 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             f"Sil={row['silhouette_case_ctrl']:.3f} | Energy-p={row['energy_perm_p']:.3g}",
             flush=True,
         )
-
+ 
     emb_2d = metrics_df[metrics_df["space"] == "2d_embedding"]
     if not emb_2d.empty:
         best_row = emb_2d.sort_values("knn15_cv_roc_auc", ascending=False).iloc[0]
@@ -705,10 +741,10 @@ def run_embedding_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             f"kNN ROC-AUC={best_row['knn15_cv_roc_auc']:.3f}).",
             flush=True,
         )
-
+ 
     return {"metrics_df": metrics_df, "paths": written_paths}
-
-
+ 
+ 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sv-manifest", default="data_pure_heds_sv/manifest_pure_1to20.parquet")
@@ -742,13 +778,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out-dir", default="outputs/embeddings")
     parser.add_argument("--results-dir", default="results")
     parser.add_argument("--seed", type=int, default=20261128)
+    parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=-1,
+        help="Parallel workers for the per-panel t-SNE/UMAP/metrics work (-1 = all CPUs, 1 = serial). "
+        "Results are identical for any value.",
+    )
     return parser.parse_args(argv)
-
-
+ 
+ 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     run_embedding_pipeline(args)
-
-
+ 
+ 
 if __name__ == "__main__":
     main()
+ 

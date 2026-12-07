@@ -21,3 +21,4 @@ outputs/
 *.ht/
 *credentials*.json
 *service-account*.json
+*.DS_Store
