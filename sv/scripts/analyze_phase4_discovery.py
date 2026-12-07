@@ -207,6 +207,21 @@ def call_sv_genotypes(
     return call, thr_sr, thr_sr, thr_sr
 
 
+def standardize_continuous_predictor(col: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Standardize a continuous SV/VNTR depth ratio vector over finite entries to zero mean and unit SD."""
+    arr = np.asarray(col, dtype=np.float64)
+    fin = np.isfinite(arr)
+    out = np.zeros_like(arr, dtype=np.float64)
+    if int(fin.sum()) < 2:
+        return out, fin
+    vals = arr[fin]
+    sd = float(np.std(vals))
+    mean = float(np.mean(vals))
+    if sd > 1e-12:
+        out[fin] = (vals - mean) / sd
+    return out, fin
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze Phase 4 CRAM genotyping shards across all 45,342 SVs.")
     parser.add_argument("--npz-gcs", default=DEFAULT_NPZ_GCS)
@@ -218,6 +233,7 @@ def main() -> int:
     parser.add_argument("--top-exact", type=int, default=1000, help="Number of top SVs for exact IRLS logistic regression.")
     parser.add_argument("--n-phase5-targets", type=int, default=20, help="Number of top clean SVs to pass to Phase 5.")
     parser.add_argument("--out-csv", default="sv/results/phase4_top_1to5_hits.csv")
+    parser.add_argument("--vntr-out-csv", default="sv/results/phase4_coding_vntr_hits.csv")
     parser.add_argument("--phase5-targets-tsv", default="data_pure_heds_sv/phase5_target_svs.tsv")
     args = parser.parse_args()
 
@@ -355,13 +371,19 @@ def main() -> int:
         ctrl_carr_arr[j] = u_pos
         fin_call = fin & np.isfinite(call)
         n_fin_call = int(fin_call.sum())
-        if n_fin_call == 0 or c_pos + u_pos < 5 or c_pos + u_pos > n_fin_call - 5:
-            continue
-
         c_tot = int((fin_call & case_mask).sum())
         u_tot = int((fin_call & ctrl_mask).sum())
-        a, b_c, c_c, d_c = c_pos, c_tot - c_pos, u_pos, u_tot - u_pos
-        or_raw[j] = ((a + 0.5) * (d_c + 0.5)) / ((b_c + 0.5) * (c_c + 0.5)) if min(a, b_c, c_c, d_c) == 0 else (a * d_c) / (b_c * c_c)
+        if c_tot > 0 and u_tot > 0:
+            a, b_c, c_c, d_c = c_pos, c_tot - c_pos, u_pos, u_tot - u_pos
+            or_raw[j] = ((a + 0.5) * (d_c + 0.5)) / ((b_c + 0.5) * (c_c + 0.5)) if min(a, b_c, c_c, d_c) == 0 else (a * d_c) / (b_c * c_c)
+
+        if svtypes[j] == "VNTR":
+            if np.isfinite(p_cont[j]):
+                p_score[j] = p_cont[j]
+            continue
+
+        if n_fin_call == 0 or c_pos + u_pos < 5 or c_pos + u_pos > n_fin_call - 5:
+            continue
 
         # Impute rare NaNs to column mean for fast vectorized covariate-adjusted score test
         x_imp = np.where(fin_call, call, float(np.nanmean(call)))
@@ -376,9 +398,11 @@ def main() -> int:
 
     print(f"[Phase 4 Analyze] Screened {n_svs:,} SVs in {time.time() - t_sc:.1f}s (tested={int(np.isfinite(p_score).sum()):,})", flush=True)
 
-    # 4. Exact covariate-adjusted IRLS logistic regression (all + EUR) on top K SVs
+    # 4. Exact covariate-adjusted IRLS logistic regression (all + EUR) on top K SVs (+ all VNTRs)
     valid_idx = np.where(np.isfinite(p_score))[0]
-    top_order = valid_idx[np.argsort(p_score[valid_idx])[: args.top_exact]]
+    top_k_idx = valid_idx[np.argsort(p_score[valid_idx])[: args.top_exact]]
+    vntr_idx = valid_idx[svtypes[valid_idx] == "VNTR"]
+    top_order = np.unique(np.concatenate([top_k_idx, vntr_idx]))
 
     or_adj = np.full(n_svs, np.nan, dtype=np.float64)
     p_adj = p_score.copy()
@@ -389,11 +413,15 @@ def main() -> int:
     for j in top_order:
         col = mat[:, j]
         call, _, _, _ = call_sv_genotypes(col, chroms[j], features[j], svtypes[j], ctrl_mask, sex_bin)
-        fin = np.isfinite(call)
+        if svtypes[j] == "VNTR":
+            pred, fin = standardize_continuous_predictor(col)
+        else:
+            pred = call
+            fin = np.isfinite(call)
         if int(fin.sum()) < 20:
             continue
 
-        X_all = np.column_stack([C_mat[:, 0], call, C_mat[:, 1:]])
+        X_all = np.column_stack([C_mat[:, 0], pred, C_mat[:, 1:]])
         b, se, p = fit_logistic_irls(X_all[fin], y[fin])
         or_adj[j] = safe_exp(b)
         if np.isfinite(p):
@@ -404,11 +432,12 @@ def main() -> int:
         eur_or[j] = safe_exp(be)
         eur_p[j] = pe
 
-        c_pos = int(call[case_mask & fin].sum())
-        c_tot = int((case_mask & fin).sum())
-        u_pos = int(call[ctrl_mask & fin].sum())
-        u_tot = int((ctrl_mask & fin).sum())
-        _, pf = stats.fisher_exact([[c_pos, c_tot - c_pos], [u_pos, u_tot - u_pos]])
+        fin_c = np.isfinite(call)
+        c_pos = int(call[case_mask & fin_c].sum())
+        c_tot = int((case_mask & fin_c).sum())
+        u_pos = int(call[ctrl_mask & fin_c].sum())
+        u_tot = int((ctrl_mask & fin_c).sum())
+        _, pf = stats.fisher_exact([[c_pos, c_tot - c_pos], [u_pos, u_tot - u_pos]]) if c_tot > 0 and u_tot > 0 else (float("nan"), float("nan"))
         p_fisher[j] = pf
 
     fdr_q = benjamini_hochberg(p_adj)
@@ -459,6 +488,15 @@ def main() -> int:
     top50 = full_sorted.head(50).copy()
     top50.to_csv(args.out_csv, index=False)
     subprocess.run(["gsutil", "-u", args.gcp_project, "cp", args.out_csv, f"{args.out_gcs}/{Path(args.out_csv).name}"], check=True)
+
+    # Export dedicated coding-VNTR summary table if VNTR loci were scored
+    vntr_df = full_sorted[full_sorted["svtype"] == "VNTR"].copy().reset_index(drop=True)
+    if len(vntr_df) > 0 and args.vntr_out_csv:
+        vntr_df["fdr_q_vntr"] = benjamini_hochberg(vntr_df["p_adj"].to_numpy(dtype=np.float64))
+        Path(args.vntr_out_csv).parent.mkdir(parents=True, exist_ok=True)
+        vntr_df.to_csv(args.vntr_out_csv, index=False)
+        subprocess.run(["gsutil", "-u", args.gcp_project, "cp", args.vntr_out_csv, f"{args.out_gcs}/{Path(args.vntr_out_csv).name}"], check=True)
+        print(f"[Phase 4 Analyze] Exported {len(vntr_df):,} coding-VNTR results -> {args.vntr_out_csv}", flush=True)
 
     # Select top N unique-locus Phase 5 targets (low differential missingness, deduped by locus_id)
     clean_p5 = full_sorted[

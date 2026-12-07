@@ -20,6 +20,7 @@ import argparse
 import collections
 import gzip
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,6 +40,7 @@ PRIMARY_CHROMS = tuple(f"chr{i}" for i in range(1, 23)) + ("chrX",)
 PRIMARY_SET = set(PRIMARY_CHROMS)
 DEFAULT_PHASE2B_GCS = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2b"
 DEFAULT_REF_FAI = "/tmp/ref_hg38/Homo_sapiens_assembly38.fasta.fai"
+DEFAULT_VNTR_CATALOG_TSV = "sv/resources/coding_vntrs_grch38_734.tsv"
 
 
 def safe_count(n: int, min_cell: int = AOU_MIN_CELL_SIZE) -> int | str:
@@ -282,6 +284,60 @@ def assign_features_for_cluster(
     return out_rows
 
 
+def parse_coding_vntr_tsv(tsv_path: Path, chrom_lens: dict[str, int]) -> list[dict[str, Any]]:
+    """Parse GRCh38 coding-VNTR TSV (e.g. Mukamel et al. 734 loci) into Phase 3 ratio rows."""
+    out_rows: list[dict[str, Any]] = []
+    with tsv_path.open() as fh:
+        hdr_line = fh.readline()
+        if not hdr_line:
+            return out_rows
+        hdr = hdr_line.rstrip("\r\n").split("\t")
+        idx = {c.strip(): i for i, c in enumerate(hdr)}
+        for row_i, line in enumerate(fh, start=1):
+            p = line.rstrip("\r\n").split("\t")
+            if len(p) < 7:
+                continue
+            chrom = p[idx["CHR"]].strip()
+            if not chrom.startswith("chr"):
+                chrom = f"chr{chrom}"
+            if chrom not in PRIMARY_SET:
+                continue
+            bp_s = int(p[idx["BP_START_HG38"]])
+            bp_e = int(p[idx["BP_END_HG38"]])
+            sam_s = int(p[idx["SAMTOOLS_START_HG38"]])
+            sam_e = int(p[idx["SAMTOOLS_END_HG38"]])
+            gene_raw = p[idx["GENE"]].strip() or f"L{row_i}"
+            gene_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", gene_raw).strip("_") or f"L{row_i}"
+
+            clen = chrom_lens.get(chrom, 250_000_000)
+            s = max(0, sam_s)
+            e = min(clen, max(s + 1, sam_e))
+            fl_e = max(1, min(bp_s, s) - 1000)
+            fl_s = max(0, fl_e - 5000)
+            fr_s = min(clen - 1, max(bp_e, e) + 1000)
+            fr_e = min(clen, fr_s + 5000)
+
+            out_rows.append(
+                {
+                    "sv_id": f"VNTR_{row_i:04d}_{gene_clean}_{chrom}",
+                    "locus_id": f"VNTR_LOC_{row_i:04d}_{gene_clean}_{chrom}",
+                    "chrom": chrom,
+                    "start": s,
+                    "end": e,
+                    "svtype": "VNTR",
+                    "svlen": max(1, bp_e - bp_s),
+                    "n_cases_disc": 0,
+                    "callers": "vntr_catalog",
+                    "feature": "ratio",
+                    "flank_l_start": fl_s,
+                    "flank_l_end": fl_e,
+                    "flank_r_start": fr_s,
+                    "flank_r_end": fr_e,
+                }
+            )
+    return out_rows
+
+
 def cluster_calls(
     calls: list[tuple[str, str, int, int, int, str, str]],
     bp_tol: int = 500,
@@ -384,6 +440,7 @@ def main() -> int:
     parser.add_argument("--min-cases", type=int, default=3)
     parser.add_argument("--dysgu-min-prob", type=float, default=0.35)
     parser.add_argument("--gatk-sv-union-tsv", default="", help="Optional AoU_srWGS_SV.v9 union TSV to deduplicate into map.")
+    parser.add_argument("--vntr-catalog-tsv", default=DEFAULT_VNTR_CATALOG_TSV, help="Optional GRCh38 coding VNTR catalog TSV (pass '' to skip).")
     parser.add_argument("--ref-fai", default=DEFAULT_REF_FAI)
     parser.add_argument("--work-dir", default="/tmp/phase3_merge_work")
     parser.add_argument("--data-out-dir", default="data_pure_heds_sv")
@@ -474,6 +531,19 @@ def main() -> int:
                 bed_lines.append(f"{chrom}\t{max(0, int(row['start']) - 1)}\t{row['end']}\t{sv_id}__sv\n")
                 bed_lines.append(f"{chrom}\t{row['flank_r_start']}\t{row['flank_r_end']}\t{sv_id}__flank_r\n")
 
+    n_vntr_added = 0
+    if args.vntr_catalog_tsv and Path(args.vntr_catalog_tsv).exists():
+        vntr_rows = parse_coding_vntr_tsv(Path(args.vntr_catalog_tsv), chrom_lens)
+        n_vntr_added = len(vntr_rows)
+        for row in vntr_rows:
+            map_rows.append(row)
+            sv_id = row["sv_id"]
+            chrom = row["chrom"]
+            bed_lines.append(f"{chrom}\t{row['flank_l_start']}\t{row['flank_l_end']}\t{sv_id}__flank_l\n")
+            bed_lines.append(f"{chrom}\t{max(0, int(row['start']) - 1)}\t{row['end']}\t{sv_id}__sv\n")
+            bed_lines.append(f"{chrom}\t{row['flank_r_start']}\t{row['flank_r_end']}\t{sv_id}__flank_r\n")
+        print(f"[Phase 3] Appended {n_vntr_added:,} coding-VNTR ratio loci from {args.vntr_catalog_tsv}", flush=True)
+
     map_df = pd.DataFrame(map_rows)
     map_tsv = data_dir / "phase3_sv_signature_map.tsv"
     bed_path = data_dir / "phase3_sv_windows.bed"
@@ -491,13 +561,14 @@ def main() -> int:
         {"metric": "manta_case_vcfs_merged", "value": safe_count(len(manta_files))},
         {"metric": "cnvpytor_case_tables_merged", "value": safe_count(len(pytor_files))},
         {"metric": "dysgu_case_vcfs_merged", "value": safe_count(len(dysgu_files))},
+        {"metric": "vntr_catalog_loci_added", "value": n_vntr_added},
         {"metric": "unique_consensus_loci_ge3_cases", "value": n_unique_loci},
         {"metric": "total_scored_features_in_map", "value": len(map_df)},
         {"metric": "chrx_scored_features_in_map", "value": n_chrx},
         {"metric": "feature_ratio_cnvs", "value": int(by_feat.get("ratio", 0))},
         {"metric": "feature_sr_breakpoints", "value": int(by_feat.get("sr", 0))},
     ]
-    for st in ("DEL", "DUP", "INS", "INV", "BND"):
+    for st in ("DEL", "DUP", "INS", "INV", "BND", "VNTR"):
         sum_rows.append({"metric": f"svtype_{st}", "value": int(by_type.get(st, 0))})
     for cl_k, cl_v in sorted(by_caller.items()):
         sum_rows.append({"metric": f"caller_{cl_k.replace(',', '_')}", "value": int(cl_v)})

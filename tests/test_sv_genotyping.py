@@ -15,8 +15,13 @@ SV_SCRIPTS_DIR = REPO_ROOT / "sv" / "scripts"
 if str(SV_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SV_SCRIPTS_DIR))
 
-from analyze_phase4_discovery import call_sv_genotypes, compute_adaptive_ratio_threshold
-from build_phase3_sv_map import assign_features_for_cluster, parse_dysgu_vcf
+from analyze_phase4_discovery import (
+    call_sv_genotypes,
+    compute_adaptive_ratio_threshold,
+    fit_logistic_irls,
+    standardize_continuous_predictor,
+)
+from build_phase3_sv_map import assign_features_for_cluster, parse_coding_vntr_tsv, parse_dysgu_vcf
 
 
 class TestDysguAndPhase3Map(unittest.TestCase):
@@ -141,6 +146,34 @@ class TestAdaptiveAndSexStratifiedCalling(unittest.TestCase):
         ctrl_rate = float(np.nanmean(call[ctrl_mask]))
         self.assertLess(bg_case_rate, 0.02)
         self.assertLess(ctrl_rate, 0.02)
+
+    def test_parse_coding_vntr_catalog_and_continuous_dosage(self) -> None:
+        vntr_path = REPO_ROOT / "sv" / "resources" / "coding_vntrs_grch38_734.tsv"
+        rows = parse_coding_vntr_tsv(vntr_path, {})
+        self.assertGreaterEqual(len(rows), 700)
+        by_id = {r["sv_id"]: r for r in rows}
+        # Confirm key connective-tissue / Mukamel coding VNTRs are present with clean non-overlapping flanks
+        genes_seen = {r["sv_id"].split("_", 2)[2].rsplit("_chr", 1)[0] for r in rows}
+        for g in ("ACAN", "MUC1", "LPA", "TENT5A", "ELN", "COL6A3"):
+            self.assertIn(g, genes_seen)
+        for r in rows[:25]:
+            self.assertEqual(r["svtype"], "VNTR")
+            self.assertEqual(r["feature"], "ratio")
+            self.assertLess(r["flank_l_end"], r["start"])
+            self.assertGreater(r["flank_r_start"], r["end"])
+        self.assertTrue(len(by_id) == len(rows))
+
+        # Synthetic continuous VNTR length dosage test (e.g., ACAN length shift in cases)
+        rng = np.random.default_rng(123)
+        y = np.array([1.0] * 100 + [0.0] * 400)
+        raw_ratio = np.concatenate([rng.normal(1.22, 0.15, 100), rng.normal(1.00, 0.15, 400)])
+        raw_ratio[10] = np.nan
+        z, fin = standardize_continuous_predictor(raw_ratio)
+        self.assertEqual(int((~fin).sum()), 1)
+        X = np.column_stack([np.ones(len(y)), z])
+        beta, _se, pval = fit_logistic_irls(X[fin], y[fin])
+        self.assertGreater(beta, 0.8)
+        self.assertLess(pval, 1e-10)
 
 
 if __name__ == "__main__":

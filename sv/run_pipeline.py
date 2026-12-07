@@ -148,6 +148,7 @@ def main() -> int:
     parser.add_argument("--skip-cnvpytor", action="store_true", help="Skip CNVpytor submission in Phase 2A/2B.")
     parser.add_argument("--skip-dysgu", action="store_true", help="Skip Dysgu submission in Phase 2A/2B.")
     parser.add_argument("--gatk-sv-union-tsv", default="", help="Optional AoU_srWGS_SV.v9 union TSV for Phase 3.")
+    parser.add_argument("--vntr-catalog-tsv", default="sv/resources/coding_vntrs_grch38_734.tsv", help="Coding VNTR GRCh38 catalog TSV for Phase 3.")
     parser.add_argument("--loci-mode", default="panel", choices=["panel", "all168"], help="Parascopy locus set: 18-gene panel or all 168 loci.")
     args = parser.parse_args()
 
@@ -220,6 +221,7 @@ def main() -> int:
             "--phase2b-gcs", f"{args.gcs_prefix}/phase2b",
             "--gcp-project", args.gcp_project,
             "--min-cases", str(args.min_cases),
+            "--vntr-catalog-tsv", args.vntr_catalog_tsv,
             "--data-out-dir", args.data_dir,
             "--summary-out-csv", "sv/results/phase3_sv_map_summary.csv",
         ]
@@ -251,6 +253,7 @@ def main() -> int:
             "--sv-map-tsv", f"{args.data_dir}/phase3_sv_signature_map.tsv",
             "--gcp-project", args.gcp_project,
             "--out-csv", f"sv/results/phase4_top_1to{args.match_ratio}_hits.csv",
+            "--vntr-out-csv", "sv/results/phase4_coding_vntr_hits.csv",
             "--phase5-targets-tsv", f"{args.data_dir}/phase5_target_svs.tsv",
         ]
         return run_step(cmd, env, logs_dir / "pipeline_phase4_analyze.log")

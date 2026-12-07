@@ -201,9 +201,16 @@ def main() -> int:
         u_tot = int((ctrl_mask & fin).sum())
         _, p_fish = stats.fisher_exact([[c_pos, c_tot - c_pos], [u_pos, u_tot - u_pos]])
 
-        X0 = np.column_stack([C_m0[:, 0], call, C_m0[:, 1:]])
+        if str(row["svtype"]) == "VNTR":
+            fin_vals = col[fin].astype(np.float64)
+            sd_v = float(np.std(fin_vals)) if len(fin_vals) > 1 else 0.0
+            pred = (col.astype(np.float64) - float(np.mean(fin_vals))) / (sd_v if sd_v > 1e-12 else 1.0)
+        else:
+            pred = call
+
+        X0 = np.column_stack([C_m0[:, 0], pred, C_m0[:, 1:]])
         b0, _, p0 = fit_logistic_irls(X0[fin], y[fin])
-        X3 = np.column_stack([C_m3[:, 0], call, C_m3[:, 1:]])
+        X3 = np.column_stack([C_m3[:, 0], pred, C_m3[:, 1:]])
         b3, _, p3 = fit_logistic_irls(X3[fin], y[fin])
         be3, _, pe3 = fit_logistic_irls(X3[fin & eur_mask], y[fin & eur_mask])
 
