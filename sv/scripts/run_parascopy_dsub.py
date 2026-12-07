@@ -198,6 +198,8 @@ def _submit_dsub_worker_shards(
 set -euo pipefail
 export PATH="/opt/samtools/bin:/opt/conda/envs/gatk-sv/bin:$PATH"
 echo "[Parascopy] Start ${{SHARD_TAG}} at $(date -u)"
+mkdir -p /mnt/data/parascopy_worker_tmp
+ln -sfn /mnt/data/parascopy_worker_tmp /tmp/parascopy_worker_tmp
 mkdir -p /tmp/pw /tmp/para_hom /tmp/para_models /tmp/para_custom
 tar -xzf "${{WHEELS_TAR}}" -C /tmp/pw
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q parascopy --no-deps
@@ -371,7 +373,7 @@ def main() -> int:
     parser.add_argument("--n-shards", type=int, default=50)
     parser.add_argument("--machine-type", default="n2-standard-4")
     parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--disk-size", type=int, default=60)
+    parser.add_argument("--disk-size", type=int, default=100)
     args = parser.parse_args()
 
     work_dir = Path(f"/tmp/parascopy_{args.mode}_work")

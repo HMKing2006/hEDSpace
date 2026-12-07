@@ -7,6 +7,7 @@ write_modify_ref_bed, parse_parascopy_res_samples) are importable locally with z
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import gzip
 import json
 import os
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -240,6 +242,79 @@ def _collect_model_files(
     return files
 
 
+def _gcs_download_parallel(
+    uri: str,
+    dest: Path,
+    user_project: str,
+    tok_mgr: MetadataTokenManager,
+    n_threads: int = 8,
+    chunk_mb: int = 32,
+) -> None:
+    """Download gs://bucket/obj via MetadataTokenManager + parallel HTTP Range + os.pwrite."""
+    if not uri.startswith("gs://"):
+        raise ValueError(f"Not a gs:// URI: {uri}")
+    bucket, obj = uri[5:].split("/", 1)
+    enc_obj = urllib.parse.quote(obj, safe="")
+    meta_url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{enc_obj}?userProject={user_project}"
+    media_url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{enc_obj}?alt=media&userProject={user_project}"
+
+    token = tok_mgr.get()
+    req = urllib.request.Request(meta_url, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            size = int(json.loads(resp.read().decode())["size"])
+    except Exception:
+        tok_mgr.invalidate(token)
+        token = tok_mgr.get()
+        req = urllib.request.Request(meta_url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            size = int(json.loads(resp.read().decode())["size"])
+
+    chunk_bytes = chunk_mb * 1024 * 1024
+    if size <= chunk_bytes or n_threads <= 1:
+        r2 = urllib.request.Request(media_url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(r2, timeout=300) as resp, dest.open("wb") as fh:
+            while True:
+                buf = resp.read(4 * 1024 * 1024)
+                if not buf:
+                    break
+                fh.write(buf)
+        return
+
+    fd = os.open(str(dest), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(fd, size)
+        ranges = [(off, min(size - 1, off + chunk_bytes - 1)) for off in range(0, size, chunk_bytes)]
+
+        def fetch_chunk(span: tuple[int, int]) -> None:
+            lo, hi = span
+            for attempt in range(3):
+                tok = tok_mgr.get()
+                try:
+                    cr = urllib.request.Request(
+                        media_url,
+                        headers={"Authorization": f"Bearer {tok}", "Range": f"bytes={lo}-{hi}"},
+                    )
+                    with urllib.request.urlopen(cr, timeout=180) as resp:
+                        data = resp.read()
+                    pos = lo
+                    view = memoryview(data)
+                    while pos - lo < len(data):
+                        n_wr = os.pwrite(fd, view[pos - lo :], pos)
+                        pos += n_wr
+                    return
+                except Exception:
+                    tok_mgr.invalidate(tok)
+                    if attempt == 2:
+                        raise
+                    time.sleep(1.5 * (attempt + 1))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as ex:
+            list(ex.map(fetch_chunk, ranges))
+    finally:
+        os.close(fd)
+
+
 def score_single_sample(
     pid: str,
     ancestry: str,
@@ -257,6 +332,7 @@ def score_single_sample(
     depth_bed: Path | None,
     sample_work: Path,
     tok_mgr: MetadataTokenManager,
+    sample_idx: int = -1,
 ) -> tuple[bool, dict[str, dict[str, Any]]]:
     """Run parascopy depth + cn-using for one AoU CRAM sample and return parsed locus calls."""
     pop = route_ancestry_model(ancestry)
@@ -268,9 +344,10 @@ def score_single_sample(
         return False, {}
 
     sample_work.mkdir(parents=True, exist_ok=True)
-    cram_arg = cram_uri if crai_uri == f"{cram_uri}.crai" else f"{cram_uri}##idx##{cram_index_uri_fix(crai_uri)}"
+    cram_local = sample_work / "sample.cram"
+    crai_local = sample_work / "sample.cram.crai"
     in_list = sample_work / "input.list"
-    in_list.write_text(f"{cram_arg} {pid}\n")
+    in_list.write_text(f"{cram_local} {pid}\n")
 
     mod_bed = write_modify_ref_bed(sample_work / "modify_ref.bed", pid, sex_binary, alt_contigs)
     depth_dir = sample_work / "depth"
@@ -280,63 +357,80 @@ def score_single_sample(
     if cn_dir.exists():
         shutil.rmtree(cn_dir, ignore_errors=True)
 
-    for attempt in range(2):
-        tok = tok_mgr.get()
-        env = os.environ.copy()
-        env["GCS_OAUTH_TOKEN"] = tok
-        env["GCS_REQUESTER_PAYS_PROJECT"] = user_project
+    try:
+        t_dl0 = time.time()
+        _gcs_download_parallel(crai_uri, crai_local, user_project, tok_mgr, n_threads=1)
+        _gcs_download_parallel(cram_uri, cram_local, user_project, tok_mgr, n_threads=8, chunk_mb=32)
+        dt_dl = time.time() - t_dl0
 
-        depth_cmd = [
-            "parascopy", "depth",
-            "-I", str(in_list),
-            "-f", str(ref_fasta),
-            "-@", str(threads),
-            "-o", str(depth_dir),
-        ]
-        if depth_bed is not None and depth_bed.exists():
-            depth_cmd.extend(["-b", str(depth_bed)])
-        else:
-            depth_cmd.extend(["-g", "hg38"])
+        for attempt in range(2):
+            tok = tok_mgr.get()
+            env = os.environ.copy()
+            env["GCS_OAUTH_TOKEN"] = tok
+            env["GCS_REQUESTER_PAYS_PROJECT"] = user_project
 
-        res_d = subprocess.run(depth_cmd, env=env, capture_output=True, text=True)
-        if res_d.returncode != 0:
-            tok_mgr.invalidate(tok)
-            if attempt == 0:
-                shutil.rmtree(depth_dir, ignore_errors=True)
-                continue
-            print(f"  [Warn] parascopy depth failed for sample idx ({res_d.stderr[-200:].strip()})", flush=True)
-            return False, {}
-
-        cn_cmd = [
-            "parascopy", "cn-using",
-            *[str(m) for m in model_files],
-            "-I", str(in_list),
-            "-t", str(homology_table),
-            "-f", str(ref_fasta),
-            "-d", str(depth_dir),
-            "--modify-ref", str(mod_bed),
-            "-@", str(threads),
-            "-o", str(cn_dir),
-        ]
-        res_c = subprocess.run(cn_cmd, env=env, capture_output=True, text=True)
-        if res_c.returncode != 0:
-            tok_mgr.invalidate(tok)
-            if attempt == 0:
-                shutil.rmtree(cn_dir, ignore_errors=True)
-                continue
-            print(f"  [Warn] parascopy cn-using failed ({res_c.stderr[-200:].strip()})", flush=True)
-            return False, {}
-
-        res_bed = cn_dir / "res.samples.bed.gz"
-        if not res_bed.exists():
-            res_bed_plain = cn_dir / "res.samples.bed"
-            if res_bed_plain.exists():
-                res_bed = res_bed_plain
+            depth_cmd = [
+                "parascopy", "depth",
+                "-I", str(in_list),
+                "-f", str(ref_fasta),
+                "-@", str(threads),
+                "-o", str(depth_dir),
+            ]
+            if depth_bed is not None and depth_bed.exists():
+                depth_cmd.extend(["-b", str(depth_bed)])
             else:
-                return False, {}
-        return True, parse_parascopy_res_samples(res_bed)
+                depth_cmd.extend(["-g", "hg38"])
 
-    return False, {}
+            t_d0 = time.time()
+            res_d = subprocess.run(depth_cmd, env=env, capture_output=True, text=True)
+            dt_d = time.time() - t_d0
+            if res_d.returncode != 0:
+                tok_mgr.invalidate(tok)
+                if attempt == 0:
+                    shutil.rmtree(depth_dir, ignore_errors=True)
+                    continue
+                print(f"  [Warn] parascopy depth failed for sample idx={sample_idx} ({res_d.stderr[-200:].strip()})", flush=True)
+                return False, {}
+
+            cn_cmd = [
+                "parascopy", "cn-using",
+                *[str(m) for m in model_files],
+                "-I", str(in_list),
+                "-t", str(homology_table),
+                "-f", str(ref_fasta),
+                "-d", str(depth_dir),
+                "--modify-ref", str(mod_bed),
+                "-@", str(threads),
+                "-o", str(cn_dir),
+            ]
+            t_cn0 = time.time()
+            res_c = subprocess.run(cn_cmd, env=env, capture_output=True, text=True)
+            dt_cn = time.time() - t_cn0
+            if res_c.returncode != 0:
+                tok_mgr.invalidate(tok)
+                if attempt == 0:
+                    shutil.rmtree(cn_dir, ignore_errors=True)
+                    continue
+                print(f"  [Warn] parascopy cn-using failed for sample idx={sample_idx} ({res_c.stderr[-200:].strip()})", flush=True)
+                return False, {}
+
+            res_bed = cn_dir / "res.samples.bed.gz"
+            if not res_bed.exists():
+                res_bed_plain = cn_dir / "res.samples.bed"
+                if res_bed_plain.exists():
+                    res_bed = res_bed_plain
+                else:
+                    return False, {}
+            print(
+                f"  [Parascopy] sample idx={sample_idx} timings: dl={dt_dl:.1f}s depth={dt_d:.1f}s cn={dt_cn:.1f}s",
+                flush=True,
+            )
+            return True, parse_parascopy_res_samples(res_bed)
+
+        return False, {}
+    finally:
+        cram_local.unlink(missing_ok=True)
+        crai_local.unlink(missing_ok=True)
 
 
 def cram_index_uri_fix(crai_uri: str) -> str:
@@ -417,6 +511,7 @@ def main() -> int:
                 depth_bed=depth_bed,
                 sample_work=s_dir,
                 tok_mgr=tok_mgr,
+                sample_idx=i,
             )
             if ok:
                 ok_flags[i] = 1

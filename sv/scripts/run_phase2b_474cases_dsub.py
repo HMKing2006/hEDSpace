@@ -289,15 +289,21 @@ echo "[CNVpytor] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
 set -euo pipefail
 T0=$(date +%s)
 echo "[Dysgu] Start ${{SAMPLE_TAG}} at $(date -u)"
-mkdir -p /tmp/dysgu_wheels /tmp/dysgu_wd
+mkdir -p /tmp/dysgu_wheels && rm -rf /tmp/dysgu_wd
 tar -xzf "${{WHEELS_TAR}}" -C /tmp/dysgu_wheels
 WHEEL_DIR=/tmp/dysgu_wheels
-[ -d /tmp/dysgu_wheels/dysgu_wheels ] && WHEEL_DIR=/tmp/dysgu_wheels/dysgu_wheels
+if [ -d /tmp/dysgu_wheels/dysgu_wheels ]; then
+  WHEEL_DIR=/tmp/dysgu_wheels/dysgu_wheels
+fi
 pip install --no-cache-dir --no-index --find-links="${{WHEEL_DIR}}" -q dysgu==1.10.0
-[ "${{CRAI}}" != "${{CRAM}}.crai" ] && ln -sf "${{CRAI}}" "${{CRAM}}.crai"
-[ "${{REF_FAI}}" != "${{REF_FASTA}}.fai" ] && ln -sf "${{REF_FAI}}" "${{REF_FASTA}}.fai"
+if [ "${{CRAI}}" != "${{CRAM}}.crai" ]; then
+  ln -sf "${{CRAI}}" "${{CRAM}}.crai"
+fi
+if [ "${{REF_FAI}}" != "${{REF_FASTA}}.fai" ]; then
+  ln -sf "${{REF_FAI}}" "${{REF_FASTA}}.fai"
+fi
 zcat "${{CALL_BED}}" > /tmp/primary_chr1_22_X.bed
-dysgu run --mode pe --procs {args.dysgu_threads} --clean --search /tmp/primary_chr1_22_X.bed -o /tmp/dysgu.vcf "${{REF_FASTA}}" /tmp/dysgu_wd "${{CRAM}}"
+dysgu run -x --mode pe --procs {args.dysgu_threads} --clean --search /tmp/primary_chr1_22_X.bed -o /tmp/dysgu.vcf "${{REF_FASTA}}" /tmp/dysgu_wd "${{CRAM}}"
 gzip -c /tmp/dysgu.vcf > "${{OUT_VCF}}"
 T1=$(date +%s)
 echo "sample_tag=${{SAMPLE_TAG}} elapsed_sec=$((T1 - T0))" > "${{OUT_TIMING}}"
