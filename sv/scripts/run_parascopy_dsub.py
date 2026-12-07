@@ -204,6 +204,7 @@ mkdir -p /tmp/pw /tmp/para_hom /tmp/para_models /tmp/para_custom
 tar -xzf "${{WHEELS_TAR}}" -C /tmp/pw
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q parascopy --no-deps
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q simpleeval intervaltree construct parasail sortedcontainers biopython
+python3 -c "import pathlib, parascopy.detect_cn as m; p = pathlib.Path(m.__file__); s = p.read_text(); p.write_text(s.replace(\"os.mknod(os.path.join(extra_subdir, 'success'))\", \"open(os.path.join(extra_subdir, 'success'), 'w').close()\"))"
 tar -xzf "${{HOM_TAR}}" -C /tmp/para_hom
 tar -xzf "${{MOD_TAR}}" -C /tmp/para_models
 HOM_BED=$(find /tmp/para_hom -name "*.bed.gz" | head -n 1)
@@ -302,6 +303,7 @@ mkdir -p /tmp/pw /tmp/para_hom /tmp/fit_wd
 tar -xzf "${WHEELS_TAR}" -C /tmp/pw
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q parascopy --no-deps
 pip install --no-cache-dir --no-index --find-links=/tmp/pw/parascopy_wheels -q simpleeval intervaltree construct parasail sortedcontainers biopython
+python3 -c "import pathlib, parascopy.detect_cn as m; p = pathlib.Path(m.__file__); s = p.read_text(); p.write_text(s.replace(\"os.mknod(os.path.join(extra_subdir, 'success'))\", \"open(os.path.join(extra_subdir, 'success'), 'w').close()\"))"
 tar -xzf "${HOM_TAR}" -C /tmp/para_hom
 HOM_BED=$(find /tmp/para_hom -name "*.bed.gz" | head -n 1)
 if [ "${REF_FAI}" != "${REF_FASTA}.fai" ]; then

@@ -412,19 +412,23 @@ def score_single_sample(
                 "-f", str(ref_fasta),
                 "-d", str(depth_dir),
                 "-@", str(threads),
-                "--clean", "ep",
                 "--tabix", "none",
                 "-o", str(cn_dir),
             ]
             t_cn0 = time.time()
             res_c = subprocess.run(cn_cmd, env=env, capture_output=True, text=True)
             dt_cn = time.time() - t_cn0
+            print(
+                f"  [Parascopy] sample idx={sample_idx} timings: dl={dt_dl:.1f}s depth={dt_d:.1f}s cn={dt_cn:.1f}s rc={res_c.returncode}",
+                flush=True,
+            )
             if res_c.returncode != 0:
                 tok_mgr.invalidate(tok)
                 if attempt == 0:
                     shutil.rmtree(cn_dir, ignore_errors=True)
                     continue
-                print(f"  [Warn] parascopy cn-using failed for sample idx={sample_idx} ({res_c.stderr[-200:].strip()})", flush=True)
+                err_tail = res_c.stderr[-2500:].replace(str(pid), "<SAMPLE>").strip()
+                print(f"  [Warn] parascopy cn-using failed for sample idx={sample_idx}:\n{err_tail}", flush=True)
                 return False, {}
 
             res_bed = cn_dir / "res.samples.bed.gz"
@@ -433,11 +437,24 @@ def score_single_sample(
                 if res_bed_plain.exists():
                     res_bed = res_bed_plain
                 else:
+                    cn_entries = sorted(p.name for p in cn_dir.iterdir()) if cn_dir.exists() else []
+                    err_tail = res_c.stderr[-2500:].replace(str(pid), "<SAMPLE>").strip()
+                    print(
+                        f"  [Warn] idx={sample_idx} missing merged res.samples.bed(.gz); cn_dir={cn_entries}; stderr_tail:\n{err_tail}",
+                        flush=True,
+                    )
+                    loci_dir = cn_dir / "loci"
+                    merged: dict[str, dict[str, Any]] = {}
+                    if loci_dir.exists():
+                        for lb in sorted(loci_dir.glob("*/res.samples.bed.gz")):
+                            merged.update(parse_parascopy_res_samples(lb))
+                        if not merged:
+                            for lb in sorted(loci_dir.glob("*/res.samples.bed")):
+                                merged.update(parse_parascopy_res_samples(lb))
+                    if merged:
+                        print(f"  [Parascopy] idx={sample_idx} recovered {len(merged)} loci from per-locus BEDs", flush=True)
+                        return True, merged
                     return False, {}
-            print(
-                f"  [Parascopy] sample idx={sample_idx} timings: dl={dt_dl:.1f}s depth={dt_d:.1f}s cn={dt_cn:.1f}s",
-                flush=True,
-            )
             return True, parse_parascopy_res_samples(res_bed)
 
         return False, {}
