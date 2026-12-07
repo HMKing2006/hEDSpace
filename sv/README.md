@@ -67,7 +67,21 @@ python3 sv/run_pipeline.py --phase 5-submit --n-shards 50
 python3 sv/run_pipeline.py --phase 5-analyze
 ```
 
-> **Cost-saving tip:** All Cloud Batch phases (`2a`, `2b`, `4-submit`, `5-submit`) run asynchronously on GCP Cloud Batch. Stop your interactive Jupyter VM immediately after submitting and only start it for ~2 minutes when checking `--status` or running `--phase 3` / `4-analyze` / `5-analyze`.
+> **Cost-saving tip:** All Cloud Batch phases (`2a`, `2b`, `4-submit`, `5-submit`, and `parascopy-*`) run asynchronously on GCP Cloud Batch. Stop your interactive Jupyter VM immediately after submitting and only start it for ~2 minutes when checking `--status` or running `--phase 3` / `4-analyze` / `5-analyze`.
+
+### Optional Dark-Genome Layer: Paralog-Aware `Parascopy` (`TPSAB1/TPSB2`, `RCCX/TNXB`, `C4A`, +165 Segdup Loci)
+
+Standard short-read callers (`Manta`, `CNVpytor`, `Dysgu`, `Wham`) fail inside high-identity segmental duplications (`MAPQ = 0`). The optional `Parascopy` layer (`sv/scripts/parascopy_worker.py`, `run_parascopy_dsub.py`, `analyze_parascopy_cn.py`) resolves aggregate (`agCN`) and paralog-specific (`psCN`) copy numbers across `18` curated CTD/immune loci (`--loci-mode panel`, ~\$4–\$8) or all `168` dark-genome loci (`--loci-mode all168`):
+
+```bash
+python3 sv/run_pipeline.py --phase parascopy-stage                      # Stage Zenodo GRCh38_v1.7 + 1KGP models + offline wheels
+python3 sv/run_pipeline.py --phase parascopy-pilot                      # 5-CRAM pilot (< $0.50)
+python3 sv/run_pipeline.py --phase parascopy-fit-rccx                   # Fit custom RCCX_TNXB (TNXB/TNXA) model on 150 controls (< $1.50)
+python3 sv/run_pipeline.py --phase parascopy-tier2-submit --loci-mode panel
+python3 sv/run_pipeline.py --phase parascopy-tier2-analyze              # Exports sv/results/parascopy_tier2_1to5_hits.csv
+python3 sv/run_pipeline.py --phase parascopy-tier3-submit               # Optional 463k verification on top Tier 2 hits
+python3 sv/run_pipeline.py --phase parascopy-tier3-analyze              # Exports sv/results/parascopy_tier3_463k_verified.csv
+```
 
 ---
 

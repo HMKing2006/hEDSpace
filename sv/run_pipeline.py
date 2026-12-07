@@ -91,6 +91,7 @@ def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, 
         ("p2b-dysgu", "Phase 2B (Dysgu)"),
         ("p4-fast", "Phase 4 (1:5/1:20 CRAM)"),
         ("p5-extrap", "Phase 5 (462k CRAM)"),
+        ("p-para-", "Parascopy Dark-Genome"),
     ):
         res = subprocess.run(
             ["gcloud", "batch", "jobs", "list", f"--location={region}", f"--filter=name:{prefix}", "--format=value(status.state)"],
@@ -112,6 +113,8 @@ def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, 
         ("Phase 3 SV Map", f"{gcs_prefix}/phase3/phase3_sv_signature_map.tsv"),
         ("Phase 4 (1:5) Shards", f"{gcs_prefix}/phase4/npz_1to5/shard_*.npz"),
         ("Phase 5 (462k) Shards", f"{gcs_prefix}/phase5/npz_462k/shard_*.npz"),
+        ("Parascopy Tier 2 Shards", f"{gcs_prefix}/parascopy/tier2_npz/shard_*.npz"),
+        ("Parascopy Tier 3 Shards", f"{gcs_prefix}/parascopy/tier3_npz/shard_*.npz"),
     ]
     for label, pattern in checks:
         res = subprocess.run(["gsutil", "-u", gcp_project, "ls", pattern], env=env, capture_output=True, text=True)
@@ -124,7 +127,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Turnkey orchestrator for the unbiased SV/CNV discovery pipeline.")
     parser.add_argument(
         "--phase",
-        choices=["1", "2a", "2b", "3", "4-submit", "4-analyze", "5-submit", "5-analyze"],
+        choices=[
+            "1", "2a", "2b", "3", "4-submit", "4-analyze", "5-submit", "5-analyze",
+            "parascopy-stage", "parascopy-pilot", "parascopy-fit-rccx",
+            "parascopy-tier2-submit", "parascopy-tier2-analyze",
+            "parascopy-tier3-submit", "parascopy-tier3-analyze",
+        ],
         help="Pipeline phase to execute.",
     )
     parser.add_argument("--status", action="store_true", help="Print live Cloud Batch & GCS progress across all phases.")
@@ -133,13 +141,14 @@ def main() -> int:
     parser.add_argument("--region", default=DEFAULT_REGION, help="GCP Cloud Batch region (default: us-east4).")
     parser.add_argument("--data-dir", default="data_pure_heds_sv", help="Local workspace directory for intermediate manifests.")
     parser.add_argument("--nat-manifest", default="data_refined_opt12_ge2/manifest_natural_prevalence.parquet")
-    parser.add_argument("--match-ratio", type=int, default=5, help="Control:case ratio for Phase 4 discovery (default: 5).")
-    parser.add_argument("--n-shards", type=int, default=100, help="Number of Cloud Batch shards for Phase 4/5.")
+    parser.add_argument("--match-ratio", type=int, default=5, help="Control:case ratio for Phase 4 / Parascopy Tier 2 (default: 5).")
+    parser.add_argument("--n-shards", type=int, default=100, help="Number of Cloud Batch shards for Phase 4/5/Parascopy.")
     parser.add_argument("--min-cases", type=int, default=3, help="Minimum recurrent case count in Phase 3 (default: 3).")
     parser.add_argument("--skip-manta", action="store_true", help="Skip Manta submission in Phase 2A/2B.")
     parser.add_argument("--skip-cnvpytor", action="store_true", help="Skip CNVpytor submission in Phase 2A/2B.")
     parser.add_argument("--skip-dysgu", action="store_true", help="Skip Dysgu submission in Phase 2A/2B.")
     parser.add_argument("--gatk-sv-union-tsv", default="", help="Optional AoU_srWGS_SV.v9 union TSV for Phase 3.")
+    parser.add_argument("--loci-mode", default="panel", choices=["panel", "all168"], help="Parascopy locus set: 18-gene panel or all 168 loci.")
     args = parser.parse_args()
 
     env = build_env()
@@ -270,6 +279,46 @@ def main() -> int:
             "--clinical-csv", "sv/results/phase5_clinical_validation.csv",
         ]
         return run_step(cmd, env, logs_dir / "pipeline_phase5_analyze.log")
+
+    para_gcs = f"{args.gcs_prefix}/parascopy"
+    if args.phase in ("parascopy-stage", "parascopy-pilot", "parascopy-fit-rccx", "parascopy-tier2-submit", "parascopy-tier3-submit"):
+        mode_map = {
+            "parascopy-stage": "stage",
+            "parascopy-pilot": "pilot",
+            "parascopy-fit-rccx": "fit-rccx",
+            "parascopy-tier2-submit": "tier2",
+            "parascopy-tier3-submit": "tier3",
+        }
+        mode = mode_map[args.phase]
+        py_exec = py_ana if mode == "stage" else py_dsub
+        cmd = [
+            py_exec, str(SCRIPTS_DIR / "run_parascopy_dsub.py"),
+            "--mode", mode,
+            "--loci-mode", args.loci_mode,
+            "--pilot-tsv", f"{args.data_dir}/phase2a_pilot5_cases.tsv",
+            "--matched-parquet", f"{args.data_dir}/manifest_pure_1to20.parquet",
+            "--nat-parquet", f"{args.data_dir}/manifest_pure_natural.parquet",
+            "--targets-txt", f"{args.data_dir}/parascopy_tier3_targets.txt",
+            "--out-gcs-prefix", para_gcs,
+            "--gcp-project", args.gcp_project,
+            "--region", args.region,
+            "--match-ratio", str(args.match_ratio),
+            "--n-shards", str(args.n_shards),
+        ]
+        return run_step(cmd, env, logs_dir / f"pipeline_{args.phase}.log")
+
+    if args.phase in ("parascopy-tier2-analyze", "parascopy-tier3-analyze"):
+        tier = "2" if args.phase == "parascopy-tier2-analyze" else "3"
+        cmd = [
+            py_ana, str(SCRIPTS_DIR / "analyze_parascopy_cn.py"),
+            "--tier", tier,
+            "--gcs-prefix", para_gcs,
+            "--matched-parquet", f"{args.data_dir}/manifest_pure_1to20.parquet",
+            "--nat-parquet", f"{args.data_dir}/manifest_pure_natural.parquet",
+            "--gcp-project", args.gcp_project,
+            "--targets-out", f"{args.data_dir}/parascopy_tier3_targets.txt",
+        ]
+        return run_step(cmd, env, logs_dir / f"pipeline_{args.phase}.log")
 
     return 0
 
