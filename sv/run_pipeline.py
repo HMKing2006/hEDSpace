@@ -86,7 +86,12 @@ def run_step(cmd: list[str], env: dict[str, str], log_file: Path | None = None) 
 
 def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, str]) -> int:
     print("=== Cloud Batch Job Summary ===", flush=True)
-    for prefix, label in (("p2b-", "Phase 2B (Manta/CNVpytor)"), ("p4-fast", "Phase 4 (1:5/1:20 CRAM)"), ("p5-extrap", "Phase 5 (462k CRAM)")):
+    for prefix, label in (
+        ("p2b-", "Phase 2B (All)"),
+        ("p2b-dysgu", "Phase 2B (Dysgu)"),
+        ("p4-fast", "Phase 4 (1:5/1:20 CRAM)"),
+        ("p5-extrap", "Phase 5 (462k CRAM)"),
+    ):
         res = subprocess.run(
             ["gcloud", "batch", "jobs", "list", f"--location={region}", f"--filter=name:{prefix}", "--format=value(status.state)"],
             env=env,
@@ -103,6 +108,7 @@ def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, 
     checks = [
         ("Phase 2B Manta VCFs", f"{gcs_prefix}/phase2b/manta/*.diploidSV.vcf.gz"),
         ("Phase 2B CNVpytor 1kb", f"{gcs_prefix}/phase2b/cnvpytor/*.calls_1kb.tsv"),
+        ("Phase 2B Dysgu VCFs", f"{gcs_prefix}/phase2b/dysgu/*.dysgu.vcf.gz"),
         ("Phase 3 SV Map", f"{gcs_prefix}/phase3/phase3_sv_signature_map.tsv"),
         ("Phase 4 (1:5) Shards", f"{gcs_prefix}/phase4/npz_1to5/shard_*.npz"),
         ("Phase 5 (462k) Shards", f"{gcs_prefix}/phase5/npz_462k/shard_*.npz"),
@@ -130,6 +136,10 @@ def main() -> int:
     parser.add_argument("--match-ratio", type=int, default=5, help="Control:case ratio for Phase 4 discovery (default: 5).")
     parser.add_argument("--n-shards", type=int, default=100, help="Number of Cloud Batch shards for Phase 4/5.")
     parser.add_argument("--min-cases", type=int, default=3, help="Minimum recurrent case count in Phase 3 (default: 3).")
+    parser.add_argument("--skip-manta", action="store_true", help="Skip Manta submission in Phase 2A/2B.")
+    parser.add_argument("--skip-cnvpytor", action="store_true", help="Skip CNVpytor submission in Phase 2A/2B.")
+    parser.add_argument("--skip-dysgu", action="store_true", help="Skip Dysgu submission in Phase 2A/2B.")
+    parser.add_argument("--gatk-sv-union-tsv", default="", help="Optional AoU_srWGS_SV.v9 union TSV for Phase 3.")
     args = parser.parse_args()
 
     env = build_env()
@@ -167,6 +177,12 @@ def main() -> int:
             "--gcp-project", args.gcp_project,
             "--region", args.region,
         ]
+        if args.skip_manta:
+            cmd.append("--skip-manta")
+        if args.skip_cnvpytor:
+            cmd.append("--skip-cnvpytor")
+        if args.skip_dysgu:
+            cmd.append("--skip-dysgu")
         return run_step(cmd, env, logs_dir / "pipeline_phase2a.log")
 
     if args.phase == "2b":
@@ -181,6 +197,12 @@ def main() -> int:
             "--retries", "0",
             "--chunk-size", "250",
         ]
+        if args.skip_manta:
+            cmd.append("--skip-manta")
+        if args.skip_cnvpytor:
+            cmd.append("--skip-cnvpytor")
+        if args.skip_dysgu:
+            cmd.append("--skip-dysgu")
         return run_step(cmd, env, logs_dir / "pipeline_phase2b.log")
 
     if args.phase == "3":
@@ -192,6 +214,8 @@ def main() -> int:
             "--data-out-dir", args.data_dir,
             "--summary-out-csv", "sv/results/phase3_sv_map_summary.csv",
         ]
+        if args.gatk_sv_union_tsv:
+            cmd.extend(["--gatk-sv-union-tsv", args.gatk_sv_union_tsv])
         return run_step(cmd, env, logs_dir / "pipeline_phase3.log")
 
     if args.phase == "4-submit":

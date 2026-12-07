@@ -1,9 +1,10 @@
-"""Phase 2B: Launch Manta 1.6.0 + CNVpytor 1.3.2 across all 474 uncalled pure hEDS cases via dsub (google-batch).
+"""Phase 2B: Launch Manta 1.6.0 + CNVpytor 1.3.2 + Dysgu 1.10.0 across all uncalled pure hEDS cases via dsub.
 
 Incorporates all Phase 2A pilot-verified AoU private-IP / requester-pays / offline-wheel fixes:
   - Broad GCR Manta 1.6.0 image (us.gcr.io/broad-dsde-methods/gatk-sv/manta:2023-09-14-v0.28.3-beta-3f22f94d)
   - Offline CNVpytor 1.3.2 + numpy<2 + 7 .pytor genome-resource bundle from GCS
-  - n2-standard-8 (8 vCPUs, --preemptible, --retries 2) for ~2x faster runtime & lower preemption risk
+  - Offline Dysgu 1.10.0 native-CRAM caller (~5-8x faster than Wham for 50 bp - 1 kb SVs)
+  - n2-standard-8 / n2-standard-4 preemptible workers for fast runtime & low cost
   - Idempotent: checks existing GCS outputs and skips any already-completed tasks on re-launch.
 """
 
@@ -17,19 +18,24 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+SCRIPTS_DIR = Path(__file__).resolve().parent
+for _p in (SRC_DIR, SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from hedspace.constants import DEFAULT_GCP_PROJECT
+from run_phase2a_pilot5_dsub import stage_dysgu_wheels_if_needed
 
 DEFAULT_REF_FASTA = "gs://gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta"
 DEFAULT_REF_FAI = "gs://gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta.fai"
 DEFAULT_CALL_BED = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2a_pilot5/ref/primary_chr1_22_X.bed.gz"
 DEFAULT_CALL_TBI = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2a_pilot5/ref/primary_chr1_22_X.bed.gz.tbi"
 DEFAULT_WHEELS_TAR = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2a_pilot5/ref/cnvpytor_wheels.tar.gz"
+DEFAULT_DYSGU_WHEELS_TAR = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2a_pilot5/ref/dysgu_wheels.tar.gz"
 DEFAULT_OUT_PREFIX = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase2b"
 DEFAULT_MANTA_IMAGE = "us.gcr.io/broad-dsde-methods/gatk-sv/manta:2023-09-14-v0.28.3-beta-3f22f94d"
 DEFAULT_CNVPYTOR_IMAGE = "mirror.gcr.io/library/python:3.11-slim"
+DEFAULT_DYSGU_IMAGE = "mirror.gcr.io/library/python:3.11"
 
 
 def get_pet_service_account() -> str:
@@ -57,9 +63,14 @@ def main() -> int:
     parser.add_argument("--machine-type", default="n2-standard-8")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--disk-size", type=int, default=100)
-    parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument("--retries", type=int, default=0)
     parser.add_argument("--skip-manta", action="store_true")
     parser.add_argument("--skip-cnvpytor", action="store_true")
+    parser.add_argument("--skip-dysgu", action="store_true")
+    parser.add_argument("--dysgu-machine-type", default="n2-standard-4")
+    parser.add_argument("--dysgu-threads", type=int, default=4)
+    parser.add_argument("--dysgu-disk-size", type=int, default=80)
+    parser.add_argument("--dysgu-wheels-tar", default=DEFAULT_DYSGU_WHEELS_TAR)
     parser.add_argument("--chunk-size", type=int, default=250, help="Max tasks per dsub submission (avoids API limits).")
     args = parser.parse_args()
 
@@ -244,6 +255,84 @@ echo "[CNVpytor] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
                 "--script", str(pytor_script),
             ]
             print(f"[CNVpytor] Submitting chunk {c_idx} ({len(sub_rows)} tasks)...", flush=True)
+            subprocess.run(cmd, check=True)
+
+    # 3. Dysgu submission (idempotent: skip already-existing {tag}.dysgu.vcf.gz)
+    if not args.skip_dysgu:
+        dysgu_wheels_gcs = stage_dysgu_wheels_if_needed(
+            args.out_gcs_prefix, args.gcp_project, work_dir, custom_gcs=args.dysgu_wheels_tar
+        )
+        existing_dysgu = list_existing_gcs_basenames(f"{args.out_gcs_prefix}/dysgu", args.gcp_project)
+        d_rows = []
+        for r in df.itertuples(index=False):
+            tag = r.sample_tag
+            if f"{tag}.dysgu.vcf.gz" in existing_dysgu:
+                continue
+            d_rows.append(
+                {
+                    "--env SAMPLE_TAG": tag,
+                    "--input CRAM": r.cram_uri,
+                    "--input CRAI": r.cram_index_uri,
+                    "--input REF_FASTA": DEFAULT_REF_FASTA,
+                    "--input REF_FAI": DEFAULT_REF_FAI,
+                    "--input CALL_BED": DEFAULT_CALL_BED,
+                    "--input WHEELS_TAR": dysgu_wheels_gcs,
+                    "--output OUT_VCF": f"{args.out_gcs_prefix}/dysgu/{tag}.dysgu.vcf.gz",
+                    "--output OUT_TIMING": f"{args.out_gcs_prefix}/dysgu/{tag}.timing.txt",
+                }
+            )
+        print(f"[Dysgu] Pending tasks: {len(d_rows)} (already done: {len(df) - len(d_rows)})", flush=True)
+
+        dysgu_script = work_dir / "run_dysgu_phase2b.sh"
+        dysgu_script.write_text(
+            f"""#!/bin/bash
+set -euo pipefail
+T0=$(date +%s)
+echo "[Dysgu] Start ${{SAMPLE_TAG}} at $(date -u)"
+mkdir -p /tmp/dysgu_wheels /tmp/dysgu_wd
+tar -xzf "${{WHEELS_TAR}}" -C /tmp/dysgu_wheels
+WHEEL_DIR=/tmp/dysgu_wheels
+[ -d /tmp/dysgu_wheels/dysgu_wheels ] && WHEEL_DIR=/tmp/dysgu_wheels/dysgu_wheels
+pip install --no-cache-dir --no-index --find-links="${{WHEEL_DIR}}" -q dysgu==1.10.0
+[ "${{CRAI}}" != "${{CRAM}}.crai" ] && ln -sf "${{CRAI}}" "${{CRAM}}.crai"
+[ "${{REF_FAI}}" != "${{REF_FASTA}}.fai" ] && ln -sf "${{REF_FAI}}" "${{REF_FASTA}}.fai"
+zcat "${{CALL_BED}}" > /tmp/primary_chr1_22_X.bed
+dysgu run --mode pe --procs {args.dysgu_threads} --clean --search /tmp/primary_chr1_22_X.bed -o /tmp/dysgu.vcf "${{REF_FASTA}}" /tmp/dysgu_wd "${{CRAM}}"
+gzip -c /tmp/dysgu.vcf > "${{OUT_VCF}}"
+T1=$(date +%s)
+echo "sample_tag=${{SAMPLE_TAG}} elapsed_sec=$((T1 - T0))" > "${{OUT_TIMING}}"
+echo "[Dysgu] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
+"""
+        )
+
+        for chunk_i in range(0, len(d_rows), args.chunk_size):
+            sub_rows = d_rows[chunk_i : chunk_i + args.chunk_size]
+            c_idx = chunk_i // args.chunk_size + 1
+            tasks_tsv = work_dir / f"dysgu_tasks_part{c_idx}.tsv"
+            pd.DataFrame(sub_rows).to_csv(tasks_tsv, sep="\t", index=False)
+            cmd = [
+                "dsub",
+                "--provider", "google-batch",
+                "--project", args.gcp_project,
+                "--user-project", args.gcp_project,
+                "--location", args.region,
+                "--regions", args.region,
+                "--network", network,
+                "--subnetwork", subnetwork,
+                "--use-private-address",
+                "--service-account", sa,
+                "--preemptible",
+                "--retries", str(args.retries),
+                "--machine-type", args.dysgu_machine_type,
+                "--disk-size", str(args.dysgu_disk_size),
+                "--boot-disk-size", "30",
+                "--image", DEFAULT_DYSGU_IMAGE,
+                "--logging", f"{args.out_gcs_prefix}/logs/dysgu/",
+                "--name", f"p2b-dysgu-p{c_idx}",
+                "--tasks", str(tasks_tsv),
+                "--script", str(dysgu_script),
+            ]
+            print(f"[Dysgu] Submitting chunk {c_idx} ({len(sub_rows)} tasks)...", flush=True)
             subprocess.run(cmd, check=True)
 
     print("[Phase 2B] All submissions complete!", flush=True)

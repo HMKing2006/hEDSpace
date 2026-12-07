@@ -95,6 +95,20 @@ This log records all key experimental, statistical, and architectural decisions 
   - `HEDS_SV_44402_chrX_DEL` exhibited an unadjusted vs. sex-adjusted sign flip (`OR_M3 = 0.74` vs. unadjusted `2.23 / 1.90 / 2.91` across sites) due to `XX`/`XY` `chrX` ploidy imbalance between female-predominant hEDS cases and controls, indicating that future `chrX` CNV scans should use sex-stratified (`XX`-only and `XY`-only) calling.
 - **Cleanup & Final Exports:** Verified `AoU_Jupyter_ComputeEngine_20261111` **`Stopped`** (`\$0.04/hr`), `0` running Cloud Batch jobs, `0` Dataproc clusters, exported all AoU-compliant CSVs to `sv/results/`, and updated `sv/report/sv_cnv_hedspace_report.pdf`.
 
+---
+
+## 2026-12-06 — Study A→B Cross-Check & V2 Pipeline Upgrade (`Dysgu 1.10.0` + Adaptive/Sex-Stratified Calling)
+- **Cross-Check Findings (`sv/scripts/cross_check_studyA_in_studyB.py`, `sv/results/studyA_in_studyB_crosscheck.csv`):**
+  - Cross-checked all 6 QC-validated Study A hits inside Study B's `45,342`-SV catalog and `N = 3,216` Phase 4 CRAM matrix (`538` pure cases [`467` unseen outside `AoU_srWGS_SV.v9`] vs. `2,678` 1:5 controls):
+    - **`NUDT12` (26.5 kb DEL):** Only Study A hit cleanly recaptured (`99.2%` overlap, `HEDS_SV_32716_chr5_DEL`, rank `#1,398/35,959`), replicating at `OR = 2.12 (p = 0.0395)`, `EUR OR = 2.39 (p = 0.0249)`, unseen `OR = 1.53 (p = 0.323)`.
+    - **`TPSAB1` (45.6 kb DUP):** `CNVpytor` truncated it to a noisy `14 kb` internal repeat core (`med_score = 1.123`, `OR = 1.01` at `>= 1.28`, `OR = 1.18` unseen at `>= 1.20`), missing the calibrated `~1.184` full-locus H$\alpha$T signal (`OR = 1.25` in Study A Stage 3).
+    - **`TRIM52` (351 bp DUP) & `PLCB1` (82 bp DUP):** Absent from `Manta + CNVpytor` (`< 1 kb` `DUP` blind spot; `PLCB1` was `Wham`-only in GATK-SV).
+    - **`CACNA1H` & `BRD1`:** Confirmed ruled out.
+- **V2 Architectural Upgrades Implemented (`sv/scripts/` & `sv/run_pipeline.py`):**
+  1. **Added Fast Native-CRAM Caller `Dysgu 1.10.0` (instead of `Wham`):** Integrated `dysgu==1.10.0` into `run_phase2a_pilot5_dsub.py`, `run_phase2b_474cases_dsub.py`, and `build_phase3_sv_map.py` (with offline `cp311` manylinux wheel bundling for AoU private-IP VPCs, `PROB >= 0.35`, `TRA -> BND`) to close the `50–1,000 bp` `DUP`/`DEL` blind spot at `~5–8×` lower cost than `Wham`.
+  2. **Optional `AoU_srWGS_SV.v9` Union + `200–999 bp` Dual-Feature (`sr` + `ratio`) Mapping:** `build_phase3_sv_map.py` now supports `--gatk-sv-union-tsv` and emits both `sr` and `ratio` rows sharing a `locus_id` for `200–999 bp` `DEL`/`DUP`s (deduped by `locus_id` in Phase 5 target selection).
+  3. **Adaptive Ratio & Sex-Stratified `chrX` Genotyping (`analyze_phase4_discovery.py` & `analyze_phase5_463k.py`):** Replaced fixed `0.72`/`1.28` `ratio` thresholds with `compute_adaptive_ratio_threshold()` (filtering collapsed `med < 0.40` / `> 2.50` regions and calibrating around control `median`/`MAD`), added sex-stratified `XX`/`XY` `chrX` calling (`thresh_f`/`thresh_m`), and added threshold-free `p_cont` across all SVs.
+
 
 
 

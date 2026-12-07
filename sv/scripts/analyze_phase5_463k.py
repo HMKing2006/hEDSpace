@@ -178,12 +178,19 @@ def main() -> int:
     targets = pd.read_csv(args.targets_tsv, sep="\t")
     out_rows: list[dict[str, Any]] = []
     sites_s = man["site_id"].fillna("UNKNOWN").astype(str).to_numpy()
+    sex_bin = man["sex_binary"].to_numpy(dtype=int)
 
     for j, row in targets.iterrows():
         col = mat[:, j]
         fin = np.isfinite(col)
         thr = float(row["thresh"])
-        if row["feature"] == "ratio" and row["svtype"] == "DEL":
+        thr_f = float(row["thresh_f"]) if "thresh_f" in row and pd.notna(row["thresh_f"]) else thr
+        thr_m = float(row["thresh_m"]) if "thresh_m" in row and pd.notna(row["thresh_m"]) else thr
+        use_sex_chrx = (str(row["chrom"]) == "chrX") and (str(row["feature"]) == "ratio") and np.isfinite(thr_f) and np.isfinite(thr_m)
+        if use_sex_chrx:
+            thr_vec = np.where(sex_bin == 1, thr_f, thr_m)
+            call = (col <= thr_vec).astype(np.float64) if row["svtype"] == "DEL" else (col >= thr_vec).astype(np.float64)
+        elif row["feature"] == "ratio" and row["svtype"] == "DEL":
             call = (col <= thr).astype(np.float64)
         else:
             call = (col >= thr).astype(np.float64)

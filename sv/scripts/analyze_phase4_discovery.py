@@ -1,19 +1,19 @@
-"""Phase 4 statistical analysis: merge 100 CRAM score shards and run unbiased association across all 45,342 SVs.
+"""Phase 4 statistical analysis: merge 100 CRAM score shards and run unbiased association across all SVs.
 
 Workflow:
   1. Download all completed shard_*.npz files from GCS (phase4/npz_1to5/).
   2. Align to data_pure_heds_sv/manifest_pure_1to20.parquet (cases + matched controls).
   3. Call binary carrier status per SV identically in cases and controls:
-       - DEL (ratio): ratio <= 0.72 (with control HWE & missingness checks)
-       - DUP (ratio): ratio >= 1.28
+       - DEL/DUP (autosomal ratio): adaptive control-baseline threshold from median +/- max/min(3.5*sigma)
+         after filtering collapsed dark regions (ctrl median < 0.40 or > 2.50)
+       - chrX ratio CNVs: sex-stratified XX female and XY male adaptive control thresholds
        - Short/INS/BND (sr): sr_frac >= max(0.12, ctrl_median + 4 * max(ctrl_mad, 0.015))
-  4. Vectorized covariate-residualized association screen across all 45,342 SVs (controlling for
-     age + sex + PC1..5 + site_id), followed by exact damped IRLS logistic regression (all + EUR-only)
-     on the top 1,000 SVs.
+  4. Vectorized covariate-residualized binary + threshold-free continuous z-score screen across all SVs
+     (controlling for age + sex + PC1..5 + site_id), followed by exact damped IRLS logistic regression
+     (all + EUR-only) on the top 1,000 SVs.
   5. Compute genome-wide lambda_GC, Bonferroni, and Benjamini-Hochberg FDR q-values.
-  6. Annotate top 100 hits against GENCODE / AoU_srWGS_SV.v9 (if available), save full genome-wide
-     summary stats to GCS, export AoU-compliant sv/results/phase4_top_hits.csv, and write
-     data_pure_heds_sv/phase5_target_svs.tsv (top 20 HWE-clean candidates for Phase 5 full 462k CRAM extrapolation).
+  6. Save full summary stats to GCS, export AoU-compliant sv/results/phase4_top_hits.csv, and write
+     data_pure_heds_sv/phase5_target_svs.tsv (top 20 unique-locus clean candidates for Phase 5).
 
 All exported CSVs and stdout strictly enforce All of Us >= 20 cell suppression.
 """
@@ -130,6 +130,83 @@ def fit_logistic_irls(X: np.ndarray, y: np.ndarray, max_iter: int = 50, ridge: f
     return float(beta[1]), se1, p1
 
 
+def compute_adaptive_ratio_threshold(
+    ctrl_vals: np.ndarray,
+    svtype: str,
+    min_med: float = 0.40,
+    max_med: float = 2.50,
+) -> tuple[float, float, float]:
+    """Compute an adaptive read-depth ratio threshold around the control baseline median and MAD.
+
+    Returns (threshold, ctrl_median, ctrl_mad); returns threshold=NaN when the locus baseline is
+    collapsed or hyper-inflated (ctrl_median < min_med or > max_med).
+    """
+    vals = np.asarray(ctrl_vals, dtype=np.float64)
+    vals = vals[np.isfinite(vals)]
+    if vals.size == 0:
+        return float("nan"), float("nan"), float("nan")
+    med = float(np.median(vals))
+    mad = float(np.median(np.abs(vals - med)))
+    if not np.isfinite(med) or med < min_med or med > max_med:
+        return float("nan"), med, mad
+    sigma = max(1.4826 * mad, 0.03)
+    if str(svtype).upper() == "DEL":
+        thr = max(med - 0.28, min(med - 0.16, med - 3.5 * sigma))
+    else:
+        thr = min(med + 0.28, max(med + 0.14, med + 3.5 * sigma))
+    return float(thr), med, mad
+
+
+def call_sv_genotypes(
+    col: np.ndarray,
+    chrom: str,
+    feature: str,
+    svtype: str,
+    ctrl_mask: np.ndarray,
+    sex_binary: np.ndarray,
+) -> tuple[np.ndarray, float, float, float]:
+    """Call binary carrier genotypes (0/1/NaN) using adaptive autosomal or sex-stratified chrX rules."""
+    arr = np.asarray(col, dtype=np.float64)
+    fin = np.isfinite(arr)
+    call = np.full(arr.shape, np.nan, dtype=np.float64)
+    svt = str(svtype).upper()
+    is_del = svt == "DEL"
+
+    if feature == "ratio":
+        if str(chrom) == "chrX":
+            f_mask = sex_binary == 1
+            m_mask = sex_binary == 0
+            f_ctrl = arr[ctrl_mask & fin & f_mask]
+            m_ctrl = arr[ctrl_mask & fin & m_mask]
+            all_ctrl = arr[ctrl_mask & fin]
+            thr_f = compute_adaptive_ratio_threshold(f_ctrl, svt)[0] if len(f_ctrl) >= 20 else compute_adaptive_ratio_threshold(all_ctrl, svt)[0]
+            thr_m = compute_adaptive_ratio_threshold(m_ctrl, svt)[0] if len(m_ctrl) >= 20 else compute_adaptive_ratio_threshold(all_ctrl, svt)[0]
+            if np.isfinite(thr_f):
+                sel_f = fin & f_mask
+                call[sel_f] = (arr[sel_f] <= thr_f).astype(np.float64) if is_del else (arr[sel_f] >= thr_f).astype(np.float64)
+            if np.isfinite(thr_m):
+                sel_m = fin & m_mask
+                call[sel_m] = (arr[sel_m] <= thr_m).astype(np.float64) if is_del else (arr[sel_m] >= thr_m).astype(np.float64)
+            thr_all = float(thr_f) if np.isfinite(thr_f) else float(thr_m)
+            return call, thr_all, float(thr_f), float(thr_m)
+
+        ctrl_vals = arr[ctrl_mask & fin]
+        thr_all = compute_adaptive_ratio_threshold(ctrl_vals, svt)[0] if len(ctrl_vals) >= 20 else float("nan")
+        if np.isfinite(thr_all):
+            call[fin] = (arr[fin] <= thr_all).astype(np.float64) if is_del else (arr[fin] >= thr_all).astype(np.float64)
+        return call, float(thr_all), float(thr_all), float(thr_all)
+
+    # Split-read / discordant-pair breakpoint fraction (sr)
+    ctrl_vals = arr[ctrl_mask & fin]
+    if len(ctrl_vals) == 0:
+        return call, float("nan"), float("nan"), float("nan")
+    med = float(np.median(ctrl_vals))
+    mad = float(np.median(np.abs(ctrl_vals - med)))
+    thr_sr = float(max(0.12, med + 4.0 * max(mad, 0.015)))
+    call[fin] = (arr[fin] >= thr_sr).astype(np.float64)
+    return call, thr_sr, thr_sr, thr_sr
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze Phase 4 CRAM genotyping shards across all 45,342 SVs.")
     parser.add_argument("--npz-gcs", default=DEFAULT_NPZ_GCS)
@@ -219,15 +296,21 @@ def main() -> int:
     assert mat.shape[1] == n_svs, f"Matrix cols {mat.shape[1]} != sv_map rows {n_svs}"
 
     p_score = np.full(n_svs, np.nan, dtype=np.float64)
+    p_cont = np.full(n_svs, np.nan, dtype=np.float64)
     or_raw = np.full(n_svs, np.nan, dtype=np.float64)
     case_carr_arr = np.zeros(n_svs, dtype=np.int32)
     ctrl_carr_arr = np.zeros(n_svs, dtype=np.int32)
     miss_case_arr = np.zeros(n_svs, dtype=np.float32)
     miss_ctrl_arr = np.zeros(n_svs, dtype=np.float32)
     thresh_arr = np.full(n_svs, np.nan, dtype=np.float32)
+    thresh_f_arr = np.full(n_svs, np.nan, dtype=np.float32)
+    thresh_m_arr = np.full(n_svs, np.nan, dtype=np.float32)
+    ctrl_med_arr = np.full(n_svs, np.nan, dtype=np.float32)
 
-    features = sv_df["feature"].to_numpy()
-    svtypes = sv_df["svtype"].to_numpy()
+    chroms = sv_df["chrom"].astype(str).to_numpy()
+    features = sv_df["feature"].astype(str).to_numpy()
+    svtypes = sv_df["svtype"].astype(str).to_numpy()
+    sex_bin = man["sex_binary"].to_numpy(dtype=int)
 
     t_sc = time.time()
     for j in range(n_svs):
@@ -242,35 +325,46 @@ def main() -> int:
         ctrl_vals = col[ctrl_mask & fin]
         if len(ctrl_vals) < 100:
             continue
+        ctrl_med_arr[j] = float(np.median(ctrl_vals))
 
-        if features[j] == "ratio":
-            if svtypes[j] == "DEL":
-                thr = 0.72
-                call = np.where(fin, (col <= thr).astype(np.float64), np.nan)
-            else:
-                thr = 1.28
-                call = np.where(fin, (col >= thr).astype(np.float64), np.nan)
-        else:
-            med = float(np.median(ctrl_vals))
-            mad = float(np.median(np.abs(ctrl_vals - med)))
-            thr = max(0.12, med + 4.0 * max(mad, 0.015))
-            call = np.where(fin, (col >= thr).astype(np.float64), np.nan)
-        thresh_arr[j] = thr
+        # Threshold-free continuous z-score association test
+        col_fin = col[fin].astype(np.float64)
+        col_sd = float(np.std(col_fin))
+        if col_sd > 1e-12:
+            z_imp = np.where(fin, (col.astype(np.float64) - float(np.mean(col_fin))) / col_sd, 0.0)
+            z_res = z_imp - q_c @ (q_c.T @ z_imp)
+            z_ss = float(np.sum(z_res ** 2))
+            if z_ss > 1e-12:
+                rc = float(np.dot(z_res, y_res)) / math.sqrt(z_ss * y_res_ss)
+                rc2 = min(max(rc * rc, 0.0), 0.999999)
+                tc = math.sqrt(df_res * rc2 / (1.0 - rc2))
+                p_cont[j] = float(2.0 * stats.t.sf(tc, df=df_res))
+
+        call, thr_all, thr_f, thr_m = call_sv_genotypes(
+            col, chroms[j], features[j], svtypes[j], ctrl_mask, sex_bin
+        )
+        thresh_arr[j] = thr_all
+        thresh_f_arr[j] = thr_f
+        thresh_m_arr[j] = thr_m
+        if not np.isfinite(thr_all) and not (np.isfinite(thr_f) or np.isfinite(thr_m)):
+            continue
 
         c_pos = int(np.nansum(call[case_mask]))
         u_pos = int(np.nansum(call[ctrl_mask]))
         case_carr_arr[j] = c_pos
         ctrl_carr_arr[j] = u_pos
-        if c_pos + u_pos < 5 or c_pos + u_pos > len(man) - 5:
+        fin_call = fin & np.isfinite(call)
+        n_fin_call = int(fin_call.sum())
+        if n_fin_call == 0 or c_pos + u_pos < 5 or c_pos + u_pos > n_fin_call - 5:
             continue
 
-        c_tot = int(fin[case_mask].sum())
-        u_tot = int(fin[ctrl_mask].sum())
+        c_tot = int((fin_call & case_mask).sum())
+        u_tot = int((fin_call & ctrl_mask).sum())
         a, b_c, c_c, d_c = c_pos, c_tot - c_pos, u_pos, u_tot - u_pos
         or_raw[j] = ((a + 0.5) * (d_c + 0.5)) / ((b_c + 0.5) * (c_c + 0.5)) if min(a, b_c, c_c, d_c) == 0 else (a * d_c) / (b_c * c_c)
 
         # Impute rare NaNs to column mean for fast vectorized covariate-adjusted score test
-        x_imp = np.where(fin, call, float(np.nanmean(call)))
+        x_imp = np.where(fin_call, call, float(np.nanmean(call)))
         x_res = x_imp - q_c @ (q_c.T @ x_imp)
         x_ss = float(np.sum(x_res ** 2))
         if x_ss <= 1e-12:
@@ -294,12 +388,10 @@ def main() -> int:
 
     for j in top_order:
         col = mat[:, j]
-        fin = np.isfinite(col)
-        thr = float(thresh_arr[j])
-        if features[j] == "ratio" and svtypes[j] == "DEL":
-            call = (col <= thr).astype(np.float64)
-        else:
-            call = (col >= thr).astype(np.float64)
+        call, _, _, _ = call_sv_genotypes(col, chroms[j], features[j], svtypes[j], ctrl_mask, sex_bin)
+        fin = np.isfinite(call)
+        if int(fin.sum()) < 20:
+            continue
 
         X_all = np.column_stack([C_mat[:, 0], call, C_mat[:, 1:]])
         b, se, p = fit_logistic_irls(X_all[fin], y[fin])
@@ -340,6 +432,9 @@ def main() -> int:
     if "n_cases_disc" in full_df.columns:
         full_df["n_cases_disc"] = [safe_count(int(v)) for v in full_df["n_cases_disc"]]
     full_df["thresh"] = np.round(thresh_arr, 4)
+    full_df["thresh_f"] = np.round(thresh_f_arr, 4)
+    full_df["thresh_m"] = np.round(thresh_m_arr, 4)
+    full_df["ctrl_med"] = np.round(ctrl_med_arr, 4)
     full_df["miss_case"] = np.round(miss_case_arr, 4)
     full_df["miss_ctrl"] = np.round(miss_ctrl_arr, 4)
     full_df["case_calls"] = [safe_count(int(v)) for v in case_carr_arr]
@@ -349,6 +444,7 @@ def main() -> int:
     full_df["or_raw"] = np.round(or_raw, 3)
     full_df["or_adj"] = np.round(or_adj, 3)
     full_df["p_adj"] = p_adj
+    full_df["p_cont"] = p_cont
     full_df["fdr_q"] = fdr_q
     full_df["eur_or"] = np.round(eur_or, 3)
     full_df["eur_p"] = eur_p
@@ -364,13 +460,16 @@ def main() -> int:
     top50.to_csv(args.out_csv, index=False)
     subprocess.run(["gsutil", "-u", args.gcp_project, "cp", args.out_csv, f"{args.out_gcs}/{Path(args.out_csv).name}"], check=True)
 
-    # Select top N Phase 5 targets (low differential missingness, enriched OR > 1.0 or strong protective, finite EUR_OR)
+    # Select top N unique-locus Phase 5 targets (low differential missingness, deduped by locus_id)
     clean_p5 = full_sorted[
         full_sorted["p_adj"].notna()
         & (full_sorted["miss_case"] < 0.05)
         & (full_sorted["miss_ctrl"] < 0.05)
         & ((full_sorted["miss_case"] - full_sorted["miss_ctrl"]).abs() < 0.03)
-    ].head(args.n_phase5_targets)
+    ]
+    if "locus_id" in clean_p5.columns:
+        clean_p5 = clean_p5.drop_duplicates(subset=["locus_id"], keep="first")
+    clean_p5 = clean_p5.head(args.n_phase5_targets)
     clean_p5.to_csv(args.phase5_targets_tsv, sep="\t", index=False)
     subprocess.run(
         ["gsutil", "-u", args.gcp_project, "cp", args.phase5_targets_tsv, f"{args.out_gcs}/phase5_target_svs.tsv"],
