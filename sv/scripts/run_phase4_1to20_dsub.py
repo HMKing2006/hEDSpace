@@ -36,6 +36,52 @@ def list_existing_gcs_basenames(gcs_dir: str, gcp_project: str) -> set[str]:
     return {Path(ln.strip()).name for ln in res.stdout.splitlines() if ln.strip()}
 
 
+def stratified_control_subsample(cases_df, ctrls_df, match_ratio: int, seed: int = 42):
+    """Subsample up to match_ratio controls per case, stratified by site_id when available."""
+    import collections
+    import random
+
+    is_df = hasattr(cases_df, "columns") and hasattr(ctrls_df, "columns")
+    if len(cases_df) == 0 or len(ctrls_df) == 0 or match_ratio <= 0:
+        return ctrls_df.iloc[0:0].copy() if is_df else []
+
+    if is_df:
+        import pandas as pd
+
+        if "site_id" not in cases_df.columns or "site_id" not in ctrls_df.columns:
+            n_ctrl_want = min(len(ctrls_df), len(cases_df) * match_ratio)
+            return ctrls_df.sample(n=n_ctrl_want, random_state=seed) if n_ctrl_want < len(ctrls_df) else ctrls_df.copy()
+
+        site_case_counts = cases_df["site_id"].fillna("UNKNOWN").astype(str).value_counts().to_dict()
+        ctrl_sites = ctrls_df["site_id"].fillna("UNKNOWN").astype(str)
+        parts = []
+        for site in sorted(site_case_counts):
+            want = int(site_case_counts[site]) * int(match_ratio)
+            grp = ctrls_df[ctrl_sites == site]
+            if len(grp) == 0:
+                continue
+            parts.append(grp.sample(n=want, random_state=seed) if want < len(grp) else grp)
+        return pd.concat(parts, ignore_index=True) if parts else ctrls_df.iloc[0:0].copy()
+
+    rng = random.Random(seed)
+    if not all("site_id" in r for r in cases_df) or not all("site_id" in r for r in ctrls_df):
+        n_ctrl_want = min(len(ctrls_df), len(cases_df) * match_ratio)
+        return rng.sample(list(ctrls_df), n_ctrl_want) if n_ctrl_want < len(ctrls_df) else list(ctrls_df)
+
+    case_counts = collections.Counter(str(r.get("site_id") or "UNKNOWN") for r in cases_df)
+    by_site: dict[str, list] = collections.defaultdict(list)
+    for r in ctrls_df:
+        by_site[str(r.get("site_id") or "UNKNOWN")].append(r)
+    out = []
+    for site in sorted(case_counts):
+        want = int(case_counts[site]) * int(match_ratio)
+        grp = by_site.get(site, [])
+        if not grp:
+            continue
+        out.extend(rng.sample(grp, want) if want < len(grp) else grp)
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Launch fast Phase 4 CRAM genotyping across Cloud Batch shards.")
     parser.add_argument("--matched-parquet", default="data_pure_heds_sv/manifest_pure_1to20.parquet")
@@ -49,6 +95,7 @@ def main() -> int:
     parser.add_argument("--machine-type", default="n2-standard-8")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--disk-size", type=int, default=120)
+    parser.add_argument("--retries", type=int, default=2)
     args = parser.parse_args()
 
     import numpy as np
@@ -64,11 +111,7 @@ def main() -> int:
     df = pd.read_parquet(args.matched_parquet)
     df["person_id"] = df["person_id"].astype(str)
     cases = df[df["is_heds_case"] == 1].copy()
-    ctrls = df[df["is_heds_case"] == 0].copy()
-    n_ctrl_want = min(len(ctrls), len(cases) * args.match_ratio)
-    # Stratified subsample by site_id so 1:5 preserves exact batch balance
-    if n_ctrl_want < len(ctrls):
-        ctrls = ctrls.sample(n=n_ctrl_want, random_state=42)
+    ctrls = stratified_control_subsample(cases, df[df["is_heds_case"] == 0].copy(), args.match_ratio, seed=42)
     run_df = pd.concat([cases, ctrls], ignore_index=True).sample(frac=1.0, random_state=42).reset_index(drop=True)
     print(
         f"[Phase 4] Stage 4.1 cohort (1:{args.match_ratio}): N={len(run_df)} "
@@ -144,6 +187,7 @@ echo "[Phase4] Done ${{SHARD_TAG}} at $(date -u)"
         "--use-private-address",
         "--service-account", sa,
         "--preemptible",
+        "--retries", str(args.retries),
         "--machine-type", args.machine_type,
         "--disk-size", str(args.disk_size),
         "--boot-disk-size", "40",

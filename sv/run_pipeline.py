@@ -142,7 +142,13 @@ def main() -> int:
     parser.add_argument("--data-dir", default="data_pure_heds_sv", help="Local workspace directory for intermediate manifests.")
     parser.add_argument("--nat-manifest", default="data_refined_opt12_ge2/manifest_natural_prevalence.parquet")
     parser.add_argument("--match-ratio", type=int, default=5, help="Control:case ratio for Phase 4 / Parascopy Tier 2 (default: 5).")
-    parser.add_argument("--n-shards", type=int, default=100, help="Number of Cloud Batch shards for Phase 4/5/Parascopy.")
+    parser.add_argument("--n-shards", type=int, default=None, help="Cloud Batch shards (default: 200 for Parascopy Tier 2, 50 for Phase 5, 100 otherwise).")
+    parser.add_argument("--run-tag", default="v2", help="Artifact prefix tag isolating Phase 3-5 outputs (default: v2; '' for legacy).")
+    parser.add_argument("--retries", type=int, default=2, help="Cloud Batch Spot preemption retries per task (default: 2).")
+    parser.add_argument("--dysgu-machine-type", default="n2-standard-8", help="Machine type for Phase 2B Dysgu tasks (default: n2-standard-8).")
+    parser.add_argument("--dysgu-threads", type=int, default=8, help="Threads for Phase 2B Dysgu tasks (default: 8).")
+    parser.add_argument("--n-phase5-targets", type=int, default=40, help="Top deduplicated Phase 4 loci forwarded to Phase 5 (default: 40).")
+    parser.add_argument("--discovery-cases-tsv", default="data_pure_heds_sv/phase2b_uncalled_pure_cases.tsv", help="Phase 2B discovery cases TSV for held-out Phase 5 validation.")
     parser.add_argument("--min-cases", type=int, default=3, help="Minimum recurrent case count in Phase 3 (default: 3).")
     parser.add_argument("--skip-manta", action="store_true", help="Skip Manta submission in Phase 2A/2B.")
     parser.add_argument("--skip-cnvpytor", action="store_true", help="Skip CNVpytor submission in Phase 2A/2B.")
@@ -151,6 +157,16 @@ def main() -> int:
     parser.add_argument("--vntr-catalog-tsv", default="sv/resources/vntrs_grch38_expanded.tsv", help="Expanded coding/regulatory VNTR GRCh38 catalog TSV for Phase 3.")
     parser.add_argument("--loci-mode", default="panel", choices=["panel", "all168"], help="Parascopy locus set: 18-gene panel or all 168 loci.")
     args = parser.parse_args()
+
+    n_shards = (
+        args.n_shards
+        if args.n_shards is not None
+        else (200 if args.phase == "parascopy-tier2-submit" else (50 if args.phase == "5-submit" else 100))
+    )
+    tag_sfx = f"_{args.run_tag}" if args.run_tag else ""
+    phase3_gcs = f"{args.gcs_prefix}/phase3{tag_sfx}"
+    phase4_gcs = f"{args.gcs_prefix}/phase4{tag_sfx}"
+    phase5_gcs = f"{args.gcs_prefix}/phase5{tag_sfx}"
 
     env = build_env()
     logs_dir = REPO_ROOT / "logs"
@@ -204,7 +220,9 @@ def main() -> int:
             "--region", args.region,
             "--machine-type", "n2-standard-8",
             "--threads", "8",
-            "--retries", "0",
+            "--dysgu-machine-type", args.dysgu_machine_type,
+            "--dysgu-threads", str(args.dysgu_threads),
+            "--retries", str(args.retries),
             "--chunk-size", "250",
         ]
         if args.skip_manta:
@@ -224,6 +242,7 @@ def main() -> int:
             "--vntr-catalog-tsv", args.vntr_catalog_tsv,
             "--data-out-dir", args.data_dir,
             "--summary-out-csv", "sv/results/phase3_sv_map_summary.csv",
+            "--out-gcs", phase3_gcs,
         ]
         if args.gatk_sv_union_tsv:
             cmd.extend(["--gatk-sv-union-tsv", args.gatk_sv_union_tsv])
@@ -233,25 +252,27 @@ def main() -> int:
         cmd = [
             py_dsub, str(SCRIPTS_DIR / "run_phase4_1to20_dsub.py"),
             "--matched-parquet", f"{args.data_dir}/manifest_pure_1to20.parquet",
-            "--sv-map-gcs", f"{args.gcs_prefix}/phase3/phase3_sv_signature_map.tsv",
-            "--out-gcs-prefix", f"{args.gcs_prefix}/phase4",
+            "--sv-map-gcs", f"{phase3_gcs}/phase3_sv_signature_map.tsv",
+            "--out-gcs-prefix", phase4_gcs,
             "--gcp-project", args.gcp_project,
             "--region", args.region,
             "--match-ratio", str(args.match_ratio),
-            "--n-shards", str(args.n_shards),
+            "--n-shards", str(n_shards),
             "--machine-type", "n2-standard-8",
             "--threads", "8",
+            "--retries", str(args.retries),
         ]
         return run_step(cmd, env, logs_dir / "pipeline_phase4_submit.log")
 
     if args.phase == "4-analyze":
         cmd = [
             py_ana, str(SCRIPTS_DIR / "analyze_phase4_discovery.py"),
-            "--npz-gcs", f"{args.gcs_prefix}/phase4/npz_1to{args.match_ratio}",
-            "--out-gcs", f"{args.gcs_prefix}/phase4",
+            "--npz-gcs", f"{phase4_gcs}/npz_1to{args.match_ratio}",
+            "--out-gcs", phase4_gcs,
             "--matched-parquet", f"{args.data_dir}/manifest_pure_1to20.parquet",
             "--sv-map-tsv", f"{args.data_dir}/phase3_sv_signature_map.tsv",
             "--gcp-project", args.gcp_project,
+            "--n-phase5-targets", str(args.n_phase5_targets),
             "--out-csv", f"sv/results/phase4_top_1to{args.match_ratio}_hits.csv",
             "--vntr-out-csv", "sv/results/phase4_coding_vntr_hits.csv",
             "--phase5-targets-tsv", f"{args.data_dir}/phase5_target_svs.tsv",
@@ -263,20 +284,22 @@ def main() -> int:
             py_dsub, str(SCRIPTS_DIR / "run_phase5_463k_dsub.py"),
             "--nat-parquet", f"{args.data_dir}/manifest_pure_natural.parquet",
             "--targets-tsv", f"{args.data_dir}/phase5_target_svs.tsv",
-            "--out-gcs-prefix", f"{args.gcs_prefix}/phase5",
+            "--out-gcs-prefix", phase5_gcs,
             "--gcp-project", args.gcp_project,
             "--region", args.region,
-            "--n-shards", str(args.n_shards),
+            "--n-shards", str(n_shards),
+            "--retries", str(args.retries),
         ]
         return run_step(cmd, env, logs_dir / "pipeline_phase5_submit.log")
 
     if args.phase == "5-analyze":
         cmd = [
             py_ana, str(SCRIPTS_DIR / "analyze_phase5_463k.py"),
-            "--npz-gcs", f"{args.gcs_prefix}/phase5/npz_462k",
-            "--out-gcs", f"{args.gcs_prefix}/phase5",
+            "--npz-gcs", f"{phase5_gcs}/npz_462k",
+            "--out-gcs", phase5_gcs,
             "--nat-parquet", f"{args.data_dir}/manifest_pure_natural.parquet",
             "--targets-tsv", f"{args.data_dir}/phase5_target_svs.tsv",
+            "--discovery-cases-tsv", args.discovery_cases_tsv,
             "--gcp-project", args.gcp_project,
             "--out-csv", "sv/results/phase5_full463k_verified_hits.csv",
             "--clinical-csv", "sv/results/phase5_clinical_validation.csv",
@@ -306,7 +329,8 @@ def main() -> int:
             "--gcp-project", args.gcp_project,
             "--region", args.region,
             "--match-ratio", str(args.match_ratio),
-            "--n-shards", str(args.n_shards),
+            "--n-shards", str(n_shards),
+            "--retries", str(args.retries),
         ]
         return run_step(cmd, env, logs_dir / f"pipeline_{args.phase}.log")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import gzip
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from scipy import stats
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SV_SCRIPTS_DIR = REPO_ROOT / "sv" / "scripts"
@@ -18,10 +20,13 @@ if str(SV_SCRIPTS_DIR) not in sys.path:
 from analyze_phase4_discovery import (
     call_sv_genotypes,
     compute_adaptive_ratio_threshold,
+    deduplicate_phase5_targets,
     fit_logistic_irls,
     standardize_continuous_predictor,
 )
+from analyze_phase5_463k import truncated_binomial_ascertainment_pvalue
 from build_phase3_sv_map import assign_features_for_cluster, parse_coding_vntr_tsv, parse_dysgu_vcf
+from run_phase4_1to20_dsub import stratified_control_subsample
 
 
 class TestDysguAndPhase3Map(unittest.TestCase):
@@ -194,6 +199,33 @@ class TestAdaptiveAndSexStratifiedCalling(unittest.TestCase):
             self.assertEqual(r["svtype"], "VNTR")
             self.assertEqual(r["feature"], "ratio")
             self.assertTrue(r["flank_l_start"] < r["flank_l_end"] < r["start"] < r["end"] < r["flank_r_start"] < r["flank_r_end"])
+
+    def test_phase5_dedup_stratified_match_and_ascertainment_pvalue(self) -> None:
+        # 1. Cross-SVTYPE DUP/INS deduplication + locus_id deduplication
+        p4_hits = [
+            {"sv_id": "CTNND2_DUP", "locus_id": "L1", "chrom": "chr5", "start": 10984536, "svtype": "DUP"},
+            {"sv_id": "CTNND2_INS", "locus_id": "L2", "chrom": "chr5", "start": 10984536, "svtype": "INS"},
+            {"sv_id": "MID_SR", "locus_id": "L3", "chrom": "chr2", "start": 5000000, "svtype": "DEL"},
+            {"sv_id": "MID_RATIO", "locus_id": "L3", "chrom": "chr2", "start": 5000000, "svtype": "DEL"},
+            {"sv_id": "DISTANT_INS", "locus_id": "L4", "chrom": "chr5", "start": 10985500, "svtype": "INS"},
+        ]
+        deduped = deduplicate_phase5_targets(p4_hits, bp_tol=250)
+        self.assertEqual([r["sv_id"] for r in deduped], ["CTNND2_DUP", "MID_SR", "DISTANT_INS"])
+
+        # 2. Exact site_id stratified 1:5 subsampling
+        cases_rows = [{"person_id": f"c{i}", "site_id": s} for i, s in enumerate(["bcm", "bcm", "bi", "bi", "bi", "uw"])]
+        ctrls_rows = [{"person_id": f"u{i}", "site_id": s} for i, s in enumerate(["bcm"] * 20 + ["bi"] * 50 + ["uw"] * 20)]
+        matched = stratified_control_subsample(cases_rows, ctrls_rows, match_ratio=5, seed=42)
+        vc = dict(collections.Counter(r["site_id"] for r in matched))
+        self.assertEqual(vc, {"bcm": 10, "bi": 15, "uw": 5})
+
+        # 3. Conditional truncated binomial ascertainment p-value (k >= 3 conditioning)
+        # Bare minimum k=3 ascertainment yields p_asc == 1.0 despite low naive p when p_ctrl is rare
+        self.assertAlmostEqual(truncated_binomial_ascertainment_pvalue(3, 400, 0.002, min_k=3), 1.0, places=12)
+        p_raw = float(stats.binom.sf(9, 400, 0.002))
+        p_asc_modest = truncated_binomial_ascertainment_pvalue(10, 400, 0.002, min_k=3)
+        self.assertGreater(p_asc_modest, p_raw)
+        self.assertLess(truncated_binomial_ascertainment_pvalue(15, 400, 0.002, min_k=3), 1e-4)
 
 
 if __name__ == "__main__":

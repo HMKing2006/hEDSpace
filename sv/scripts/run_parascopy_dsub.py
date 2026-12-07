@@ -249,7 +249,7 @@ echo "[Parascopy] Done ${{SHARD_TAG}} at $(date -u)"
         "--use-private-address",
         "--service-account", sa,
         "--preemptible",
-        "--retries", "0",
+        "--retries", str(args.retries),
         "--machine-type", args.machine_type,
         "--disk-size", str(args.disk_size),
         "--boot-disk-size", "30",
@@ -374,6 +374,7 @@ def main() -> int:
     parser.add_argument("--machine-type", default="n2-standard-4")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--disk-size", type=int, default=100)
+    parser.add_argument("--retries", type=int, default=2)
     args = parser.parse_args()
 
     work_dir = Path(f"/tmp/parascopy_{args.mode}_work")
@@ -420,6 +421,8 @@ def main() -> int:
         return 0
 
     if args.mode == "tier2":
+        from run_phase4_1to20_dsub import stratified_control_subsample
+
         df = pd.read_parquet(args.matched_parquet)
         df["person_id"] = df["person_id"].astype(str)
         if "is_heds_case" not in df.columns and "label" in df.columns:
@@ -427,10 +430,7 @@ def main() -> int:
         if "sex_binary" not in df.columns:
             df["sex_binary"] = (df["sex_at_birth"].astype(str).str.upper().str.startswith("F")).astype(int)
         cases = df[df["is_heds_case"] == 1].copy()
-        ctrls = df[df["is_heds_case"] == 0].copy()
-        n_ctrl_want = min(len(ctrls), len(cases) * args.match_ratio)
-        if n_ctrl_want < len(ctrls):
-            ctrls = ctrls.sample(n=n_ctrl_want, random_state=42)
+        ctrls = stratified_control_subsample(cases, df[df["is_heds_case"] == 0].copy(), args.match_ratio, seed=42)
         run_df = pd.concat([cases, ctrls], ignore_index=True).sample(frac=1.0, random_state=42).reset_index(drop=True)
         npz_prefix = f"{args.out_gcs_prefix}/tier2_npz"
         sh_prefix = f"{args.out_gcs_prefix}/tier2_shards"

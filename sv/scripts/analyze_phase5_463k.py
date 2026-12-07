@@ -55,6 +55,27 @@ def safe_exp(x: float) -> float:
     return math.exp(float(np.clip(x, -30.0, 30.0))) if np.isfinite(x) else float("nan")
 
 
+def truncated_binomial_ascertainment_pvalue(
+    k_cases: int,
+    n_cases: int,
+    p_ctrl: float,
+    min_k: int = 3,
+) -> float:
+    """Exact conditional Binomial upper-tail p-value P(K >= k | K >= min_k) correcting case-only ascertainment."""
+    if n_cases <= 0:
+        return float("nan")
+    if k_cases < min_k:
+        return 1.0
+    if p_ctrl <= 0.0:
+        return 0.0
+    p = min(max(float(p_ctrl), 1e-12), 1.0 - 1e-12)
+    num = float(stats.binom.sf(k_cases - 1, n_cases, p))
+    denom = float(stats.binom.sf(min_k - 1, n_cases, p))
+    if denom <= 0.0:
+        return float("nan")
+    return float(min(1.0, max(0.0, num / denom)))
+
+
 def standardize(arr: np.ndarray) -> np.ndarray:
     out = arr.astype(np.float64, copy=True)
     for j in range(out.shape[1]):
@@ -113,6 +134,7 @@ def main() -> int:
     parser.add_argument("--work-dir", default="/tmp/phase5_analyze_work")
     parser.add_argument("--out-csv", default="sv/results/phase5_full463k_verified_hits.csv")
     parser.add_argument("--clinical-csv", default="sv/results/phase5_clinical_validation.csv")
+    parser.add_argument("--discovery-cases-tsv", default="data_pure_heds_sv/phase2b_uncalled_pure_cases.tsv")
     args = parser.parse_args()
 
     import pandas as pd
@@ -160,6 +182,17 @@ def main() -> int:
     n_cases = int(case_mask.sum())
     n_ctrls = int(ctrl_mask.sum())
     print(f"[Phase 5 Analyze] Aligned full cohort: N={len(man):,} (cases={n_cases}, controls={n_ctrls:,})", flush=True)
+
+    heldout_case_mask = np.zeros_like(case_mask, dtype=bool)
+    disc_tsv = Path(args.discovery_cases_tsv)
+    if args.discovery_cases_tsv and disc_tsv.exists():
+        disc_df = pd.read_csv(disc_tsv, sep="\t", usecols=["person_id"])
+        disc_pids = set(disc_df["person_id"].astype(str))
+        heldout_case_mask = case_mask & (~man["person_id"].isin(disc_pids).to_numpy())
+        print(
+            f"[Phase 5 Analyze] Independent held-out cases (outside Phase 2B discovery): {safe_count(int(heldout_case_mask.sum()))}",
+            flush=True,
+        )
 
     # Build M0 (baseline) and M3 (full genomics_metrics.tsv batch) covariate matrices
     c_base = standardize(man[["age_years", "sex_binary", "pc_1", "pc_2", "pc_3", "pc_4", "pc_5"]].to_numpy(dtype=np.float64))
@@ -228,6 +261,26 @@ def main() -> int:
             else:
                 site_ors[st] = "NA"
 
+        callers_s = str(row["callers"])
+        svtype_s = str(row["svtype"])
+        if svtype_s == "VNTR" or "gatk_sv_v9" in callers_s:
+            p_asc_adj: float | str = "NA_unbiased"
+        else:
+            p_ctrl_emp = (u_pos / float(u_tot)) if u_tot > 0 else 0.0
+            p_asc_v = truncated_binomial_ascertainment_pvalue(c_pos, c_tot, p_ctrl_emp, min_k=3)
+            p_asc_adj = f"{p_asc_v:.3e}" if np.isfinite(p_asc_v) else "NA"
+
+        ho_n_str: int | str = "NA"
+        ho_or_val: float | str = "NA"
+        ho_p_val: str = "NA"
+        if int((fin & heldout_case_mask).sum()) >= 20:
+            ho_mask = fin & (heldout_case_mask | ctrl_mask)
+            X_ho = np.column_stack([C_m3[:, 0], pred, C_m3[:, 1:]])
+            b_ho, _, p_ho = fit_logistic_irls(X_ho[ho_mask], y[ho_mask])
+            ho_n_str = int((fin & heldout_case_mask).sum())
+            ho_or_val = round(safe_exp(b_ho), 3) if np.isfinite(b_ho) else "NA"
+            ho_p_val = f"{p_ho:.3e}" if np.isfinite(p_ho) else "NA"
+
         out_rows.append(
             {
                 "sv_id": row["sv_id"],
@@ -250,6 +303,10 @@ def main() -> int:
                 "p_m0_462k": f"{p0:.3e}" if np.isfinite(p0) else "NA",
                 "or_m3_462k": round(safe_exp(b3), 3),
                 "p_m3_462k": f"{p3:.3e}" if np.isfinite(p3) else "NA",
+                "p_asc_adj": p_asc_adj,
+                "heldout_n_cases": ho_n_str,
+                "heldout_or_m3": ho_or_val,
+                "heldout_p_m3": ho_p_val,
                 "eur_or_m3_462k": round(safe_exp(be3), 3),
                 "eur_p_m3_462k": f"{pe3:.3e}" if np.isfinite(pe3) else "NA",
                 "p_fisher_462k": f"{p_fish:.3e}",

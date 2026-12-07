@@ -454,6 +454,7 @@ def main() -> int:
     parser.add_argument("--work-dir", default="/tmp/phase3_merge_work")
     parser.add_argument("--data-out-dir", default="data_pure_heds_sv")
     parser.add_argument("--summary-out-csv", default="sv/results/phase3_sv_map_summary.csv")
+    parser.add_argument("--out-gcs", default="gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase3")
     args = parser.parse_args()
 
     import pandas as pd
@@ -588,7 +589,7 @@ def main() -> int:
     print(sum_df.to_string(index=False), flush=True)
 
     # Upload Phase 3 map to GCS
-    out_gcs = "gs://heds-patient-data-wb-spotless-pecan-6923/artifacts_pure_heds_unbiased_sv/phase3"
+    out_gcs = args.out_gcs.rstrip("/")
     subprocess.run(["gsutil", "-u", args.gcp_project, "cp", str(map_tsv), f"{out_gcs}/phase3_sv_signature_map.tsv"], check=True)
     subprocess.run(["gsutil", "-u", args.gcp_project, "cp", str(bed_path), f"{out_gcs}/phase3_sv_windows.bed"], check=True)
     subprocess.run(["gsutil", "-u", args.gcp_project, "cp", str(summary_path), f"{out_gcs}/phase3_sv_map_summary.csv"], check=True)

@@ -42,6 +42,7 @@ def main() -> int:
     parser.add_argument("--n-shards", type=int, default=50)
     parser.add_argument("--machine-type", default="n2-standard-4")
     parser.add_argument("--workers-per-vm", type=int, default=16)
+    parser.add_argument("--retries", type=int, default=2)
     args = parser.parse_args()
 
     import numpy as np
@@ -125,6 +126,7 @@ echo "[Phase5] Done ${{SHARD_TAG}} at $(date -u)"
         "--use-private-address",
         "--service-account", sa,
         "--preemptible",
+        "--retries", str(args.retries),
         "--machine-type", args.machine_type,
         "--disk-size", "40",
         "--boot-disk-size", "40",

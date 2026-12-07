@@ -222,6 +222,37 @@ def standardize_continuous_predictor(col: np.ndarray) -> tuple[np.ndarray, np.nd
     return out, fin
 
 
+def deduplicate_phase5_targets(rows_or_df, bp_tol: int = 250):
+    """Deduplicate Phase 5 target table by locus_id and cross-SVTYPE DUP/INS proximity (+/-bp_tol)."""
+    is_df = hasattr(rows_or_df, "iloc")
+    records = (
+        [row.to_dict() for _, row in rows_or_df.iterrows()]
+        if is_df
+        else list(rows_or_df)
+    )
+    seen_loci: set[str] = set()
+    seen_dup_ins: dict[str, list[int]] = {}
+    keep_idx: list[int] = []
+
+    for pos_i, row in enumerate(records):
+        loc_id = str(row["locus_id"]) if "locus_id" in row else ""
+        if loc_id and loc_id in seen_loci:
+            continue
+        chrom = str(row["chrom"])
+        start = int(row["start"])
+        svt = str(row["svtype"]).upper()
+        if svt in ("DUP", "INS"):
+            prev_starts = seen_dup_ins.get(chrom, [])
+            if any(abs(start - ps) <= bp_tol for ps in prev_starts):
+                continue
+            seen_dup_ins.setdefault(chrom, []).append(start)
+        if loc_id:
+            seen_loci.add(loc_id)
+        keep_idx.append(pos_i)
+
+    return rows_or_df.iloc[keep_idx].copy() if is_df else [records[i] for i in keep_idx]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze Phase 4 CRAM genotyping shards across all 45,342 SVs.")
     parser.add_argument("--npz-gcs", default=DEFAULT_NPZ_GCS)
@@ -231,7 +262,7 @@ def main() -> int:
     parser.add_argument("--gcp-project", default=os.environ.get("GOOGLE_PROJECT", DEFAULT_GCP_PROJECT))
     parser.add_argument("--work-dir", default="/tmp/phase4_analyze_work")
     parser.add_argument("--top-exact", type=int, default=1000, help="Number of top SVs for exact IRLS logistic regression.")
-    parser.add_argument("--n-phase5-targets", type=int, default=20, help="Number of top clean SVs to pass to Phase 5.")
+    parser.add_argument("--n-phase5-targets", type=int, default=40, help="Number of top clean SVs to pass to Phase 5.")
     parser.add_argument("--out-csv", default="sv/results/phase4_top_1to5_hits.csv")
     parser.add_argument("--vntr-out-csv", default="sv/results/phase4_coding_vntr_hits.csv")
     parser.add_argument("--phase5-targets-tsv", default="data_pure_heds_sv/phase5_target_svs.tsv")
@@ -498,16 +529,14 @@ def main() -> int:
         subprocess.run(["gsutil", "-u", args.gcp_project, "cp", args.vntr_out_csv, f"{args.out_gcs}/{Path(args.vntr_out_csv).name}"], check=True)
         print(f"[Phase 4 Analyze] Exported {len(vntr_df):,} coding-VNTR results -> {args.vntr_out_csv}", flush=True)
 
-    # Select top N unique-locus Phase 5 targets (low differential missingness, deduped by locus_id)
+    # Select top N unique-locus Phase 5 targets (low differential missingness, cross-SVTYPE DUP/INS dedup)
     clean_p5 = full_sorted[
         full_sorted["p_adj"].notna()
         & (full_sorted["miss_case"] < 0.05)
         & (full_sorted["miss_ctrl"] < 0.05)
         & ((full_sorted["miss_case"] - full_sorted["miss_ctrl"]).abs() < 0.03)
     ]
-    if "locus_id" in clean_p5.columns:
-        clean_p5 = clean_p5.drop_duplicates(subset=["locus_id"], keep="first")
-    clean_p5 = clean_p5.head(args.n_phase5_targets)
+    clean_p5 = deduplicate_phase5_targets(clean_p5, bp_tol=250).head(args.n_phase5_targets)
     clean_p5.to_csv(args.phase5_targets_tsv, sep="\t", index=False)
     subprocess.run(
         ["gsutil", "-u", args.gcp_project, "cp", args.phase5_targets_tsv, f"{args.out_gcs}/phase5_target_svs.tsv"],
