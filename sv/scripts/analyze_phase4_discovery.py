@@ -253,6 +253,57 @@ def deduplicate_phase5_targets(rows_or_df, bp_tol: int = 250):
     return rows_or_df.iloc[keep_idx].copy() if is_df else [records[i] for i in keep_idx]
 
 
+def compute_bootstrap_shrunk_ors(
+    betas: np.ndarray,
+    ses: np.ndarray,
+    top_k: int = 1000,
+    n_boot: int = 200,
+    seed: int = 42,
+) -> np.ndarray:
+    """Parametric bootstrap Winner's Curse shrinkage in Z-units (Forde et al. 2023 BR_ss)."""
+    b_arr = np.asarray(betas, dtype=np.float64)
+    s_arr = np.asarray(ses, dtype=np.float64)
+    out = np.full(b_arr.shape, np.nan, dtype=np.float64)
+
+    valid = np.isfinite(b_arr) & np.isfinite(s_arr) & (s_arr > 0.0)
+    valid_idx = np.where(valid)[0]
+    m = len(valid_idx)
+    if m == 0:
+        return out
+    if m == 1:
+        out[valid_idx[0]] = float(np.exp(np.clip(b_arr[valid_idx[0]], -30.0, 30.0)))
+        return out
+
+    b_v = b_arr[valid_idx]
+    s_v = s_arr[valid_idx]
+    z_obs = b_v / s_v
+    k_eff = min(max(1, int(top_k)), m)
+    obs_order = np.argsort(-np.abs(z_obs), kind="mergesort")[:k_eff]
+
+    if n_boot <= 0:
+        out[valid_idx[obs_order]] = np.exp(np.clip(b_v[obs_order], -30.0, 30.0))
+        return out
+
+    rng = np.random.default_rng(seed)
+    bias_z_sum = np.zeros(k_eff, dtype=np.float64)
+    for _ in range(int(n_boot)):
+        z_b = z_obs + rng.standard_normal(m)
+        abs_zb = np.abs(z_b)
+        if k_eff < m:
+            part = np.argpartition(-abs_zb, k_eff - 1)[:k_eff]
+            top_b = part[np.argsort(-abs_zb[part], kind="mergesort")]
+        else:
+            top_b = np.argsort(-abs_zb, kind="mergesort")
+        bias_z_sum += np.sign(z_b[top_b]) * (z_b[top_b] - z_obs[top_b])
+
+    bias_z = np.maximum(0.0, bias_z_sum / float(n_boot))
+    z_k = z_obs[obs_order]
+    z_shrunk = np.sign(z_k) * np.maximum(0.0, np.abs(z_k) - bias_z)
+    beta_shrunk = z_shrunk * s_v[obs_order]
+    out[valid_idx[obs_order]] = np.exp(np.clip(beta_shrunk, -30.0, 30.0))
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze Phase 4 CRAM genotyping shards across all 45,342 SVs.")
     parser.add_argument("--npz-gcs", default=DEFAULT_NPZ_GCS)
@@ -263,6 +314,7 @@ def main() -> int:
     parser.add_argument("--work-dir", default="/tmp/phase4_analyze_work")
     parser.add_argument("--top-exact", type=int, default=1000, help="Number of top SVs for exact IRLS logistic regression.")
     parser.add_argument("--n-phase5-targets", type=int, default=40, help="Number of top clean SVs to pass to Phase 5.")
+    parser.add_argument("--n-boot-shrink", type=int, default=200, help="Bootstrap replicates for Winner's Curse BR_ss shrinkage (0 disables).")
     parser.add_argument("--out-csv", default="sv/results/phase4_top_1to5_hits.csv")
     parser.add_argument("--vntr-out-csv", default="sv/results/phase4_coding_vntr_hits.csv")
     parser.add_argument("--phase5-targets-tsv", default="data_pure_heds_sv/phase5_target_svs.tsv")
@@ -345,6 +397,8 @@ def main() -> int:
     p_score = np.full(n_svs, np.nan, dtype=np.float64)
     p_cont = np.full(n_svs, np.nan, dtype=np.float64)
     or_raw = np.full(n_svs, np.nan, dtype=np.float64)
+    beta_all = np.full(n_svs, np.nan, dtype=np.float64)
+    se_all = np.full(n_svs, np.nan, dtype=np.float64)
     case_carr_arr = np.zeros(n_svs, dtype=np.int32)
     ctrl_carr_arr = np.zeros(n_svs, dtype=np.int32)
     miss_case_arr = np.zeros(n_svs, dtype=np.float32)
@@ -426,6 +480,14 @@ def main() -> int:
         r2 = min(max(r * r, 0.0), 0.999999)
         t_stat = math.sqrt(df_res * r2 / (1.0 - r2))
         p_score[j] = float(2.0 * stats.t.sf(t_stat, df=df_res))
+        if np.isfinite(or_raw[j]) and or_raw[j] > 0 and c_tot > 0 and u_tot > 0:
+            a, b_c, c_c, d_c = c_pos, c_tot - c_pos, u_pos, u_tot - u_pos
+            if min(a, b_c, c_c, d_c) == 0:
+                a_w, b_w, c_w, d_w = a + 0.5, b_c + 0.5, c_c + 0.5, d_c + 0.5
+            else:
+                a_w, b_w, c_w, d_w = float(a), float(b_c), float(c_c), float(d_c)
+            beta_all[j] = math.log(or_raw[j])
+            se_all[j] = math.sqrt(1.0 / a_w + 1.0 / b_w + 1.0 / c_w + 1.0 / d_w)
 
     print(f"[Phase 4 Analyze] Screened {n_svs:,} SVs in {time.time() - t_sc:.1f}s (tested={int(np.isfinite(p_score).sum()):,})", flush=True)
 
@@ -457,6 +519,9 @@ def main() -> int:
         or_adj[j] = safe_exp(b)
         if np.isfinite(p):
             p_adj[j] = p
+        if np.isfinite(b) and np.isfinite(se) and se > 0.0:
+            beta_all[j] = b
+            se_all[j] = se
 
         fin_e = fin & eur_mask
         be, see, pe = fit_logistic_irls(X_all[fin_e], y[fin_e])
@@ -472,6 +537,9 @@ def main() -> int:
         p_fisher[j] = pf
 
     fdr_q = benjamini_hochberg(p_adj)
+    or_br_shrunk = compute_bootstrap_shrunk_ors(
+        beta_all, se_all, top_k=max(1, len(top_order)), n_boot=args.n_boot_shrink
+    )
     lam_gc = genomic_inflation_lambda(p_adj)
     n_tested = int(np.isfinite(p_adj).sum())
     bonf = 0.05 / max(1, n_tested)
@@ -503,6 +571,7 @@ def main() -> int:
     full_df["ctrl_call_pct"] = [safe_pct(int(v), n_ctrls) for v in ctrl_carr_arr]
     full_df["or_raw"] = np.round(or_raw, 3)
     full_df["or_adj"] = np.round(or_adj, 3)
+    full_df["or_br_shrunk"] = np.round(or_br_shrunk, 3)
     full_df["p_adj"] = p_adj
     full_df["p_cont"] = p_cont
     full_df["fdr_q"] = fdr_q

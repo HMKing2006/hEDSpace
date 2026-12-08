@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import gzip
+import math
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ if str(SV_SCRIPTS_DIR) not in sys.path:
 from analyze_phase4_discovery import (
     call_sv_genotypes,
     compute_adaptive_ratio_threshold,
+    compute_bootstrap_shrunk_ors,
     deduplicate_phase5_targets,
     fit_logistic_irls,
     standardize_continuous_predictor,
@@ -226,6 +228,40 @@ class TestAdaptiveAndSexStratifiedCalling(unittest.TestCase):
         p_asc_modest = truncated_binomial_ascertainment_pvalue(10, 400, 0.002, min_k=3)
         self.assertGreater(p_asc_modest, p_raw)
         self.assertLess(truncated_binomial_ascertainment_pvalue(15, 400, 0.002, min_k=3), 1e-4)
+
+    def test_bootstrap_winners_curse_shrinkage(self) -> None:
+        rng = np.random.default_rng(123)
+        n_loci = 2000
+        ses = rng.uniform(0.15, 0.45, size=n_loci)
+        betas = rng.normal(0.0, ses)
+
+        # 0: strong genuine risk signal (large |Z|)
+        betas[0], ses[0] = math.log(9.5), 0.25
+        # 1: borderline rare noisy spike (high OR due to huge SE, moderate |Z|)
+        betas[1], ses[1] = 2.45, 0.65
+        # 2: borderline protective hit (OR < 1)
+        betas[2], ses[2] = -1.10, 0.30
+        # 3 & 4: invalid / non-finite entries must remain NaN
+        betas[3], ses[3] = float("nan"), 0.20
+        betas[4], ses[4] = 0.80, 0.0
+
+        shrunk = compute_bootstrap_shrunk_ors(betas, ses, top_k=500, n_boot=200, seed=42)
+        shrunk_repeat = compute_bootstrap_shrunk_ors(betas, ses, top_k=500, n_boot=200, seed=42)
+
+        self.assertTrue(np.array_equal(shrunk, shrunk_repeat, equal_nan=True))
+        self.assertTrue(math.isnan(shrunk[3]))
+        self.assertTrue(math.isnan(shrunk[4]))
+
+        # Genuine high-|Z| signal experiences minimal bias while borderline spikes shrink hard toward OR=1.0
+        self.assertGreater(shrunk[0], 8.5)
+        self.assertLessEqual(shrunk[0], math.exp(betas[0]) + 1e-12)
+        self.assertGreaterEqual(shrunk[1], 1.0)
+        self.assertLess(shrunk[1], math.exp(betas[1]))
+        # Large-SE borderline spike shrinks proportionally harder toward null than strong hit
+        self.assertLess(shrunk[1] / math.exp(betas[1]), shrunk[0] / math.exp(betas[0]))
+        # Protective OR (<1) shrinks upward toward 1.0
+        self.assertGreater(shrunk[2], math.exp(betas[2]))
+        self.assertLessEqual(shrunk[2], 1.0)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,14 @@ for _p in (SRC_DIR, SCRIPTS_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from analyze_phase4_discovery import benjamini_hochberg, fit_logistic_irls, safe_count, safe_exp, safe_pct
+from analyze_phase4_discovery import (
+    benjamini_hochberg,
+    compute_bootstrap_shrunk_ors,
+    fit_logistic_irls,
+    safe_count,
+    safe_exp,
+    safe_pct,
+)
 from hedspace.constants import DEFAULT_GCP_PROJECT
 from hedspace.pgen_io import gsutil_cp
 
@@ -169,6 +176,8 @@ def main() -> int:
     print(f"[Parascopy Tier {args.tier}] Aligned N={len(man):,} (cases={int(case_mask.sum())}, controls={int(ctrl_mask.sum()):,}), loci={len(loci)}", flush=True)
 
     rows: list[dict[str, Any]] = []
+    ag_betas: list[float] = []
+    ag_ses: list[float] = []
     for j, locus in enumerate(loci):
         ag = ag_mat[:, j].astype(np.float64)
         ps = ps_mat[:, j].astype(np.float64)
@@ -179,7 +188,7 @@ def main() -> int:
 
         med_ag = float(np.median(ag[fin_ag & ctrl_mask]))
         ref_ag = round(med_ag)
-        b_ag, _, p_ag = fit_logistic_irls(np.column_stack([C_adj[fin_ag, 0], ag[fin_ag], C_adj[fin_ag, 1:]]), y[fin_ag])
+        b_ag, se_ag, p_ag = fit_logistic_irls(np.column_stack([C_adj[fin_ag, 0], ag[fin_ag], C_adj[fin_ag, 1:]]), y[fin_ag])
         be_ag, _, pe_ag = fit_logistic_irls(np.column_stack([C_adj[fin_ag & eur_mask, 0], ag[fin_ag & eur_mask], C_adj[fin_ag & eur_mask, 1:]]), y[fin_ag & eur_mask])
 
         # Binary gain test on agCN (> median integer copy number)
@@ -201,6 +210,8 @@ def main() -> int:
             loss_sum = {"case_calls": "NA", "case_call_pct": "NA", "ctrl_calls": "NA", "ctrl_call_pct": "NA", "p_fisher": float("nan")}
 
         p_min = float(np.nanmin([p_ag, pg, p_ps, pl])) if any(np.isfinite(v) for v in (p_ag, pg, p_ps, pl)) else float("nan")
+        ag_betas.append(float(b_ag))
+        ag_ses.append(float(se_ag))
         rows.append(
             {
                 "locus": locus,
@@ -209,6 +220,7 @@ def main() -> int:
                 "ctrl_med_agcn": round(med_ag, 2),
                 "ctrl_med_pscn": round(med_ps, 2) if np.isfinite(med_ps) else "NA",
                 "or_agcn_dosage": round(safe_exp(b_ag), 3) if np.isfinite(b_ag) else "NA",
+                "or_agcn_br_shrunk": "NA",
                 "p_agcn_dosage": p_ag,
                 "eur_or_agcn": round(safe_exp(be_ag), 3) if np.isfinite(be_ag) else "NA",
                 "eur_p_agcn": pe_ag,
@@ -232,6 +244,16 @@ def main() -> int:
                 "p_min": p_min,
             }
         )
+
+    if rows:
+        ag_shrunk = compute_bootstrap_shrunk_ors(
+            np.asarray(ag_betas, dtype=np.float64),
+            np.asarray(ag_ses, dtype=np.float64),
+            top_k=len(rows),
+            n_boot=200,
+        )
+        for row_d, s_or in zip(rows, ag_shrunk):
+            row_d["or_agcn_br_shrunk"] = round(float(s_or), 3) if np.isfinite(s_or) else "NA"
 
     res_df = pd.DataFrame(rows).sort_values("p_min", ascending=True, na_position="last").reset_index(drop=True)
     if len(res_df) > 0:

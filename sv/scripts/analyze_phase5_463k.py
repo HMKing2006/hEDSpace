@@ -292,6 +292,7 @@ def main() -> int:
                 "callers": row["callers"],
                 "feature": row["feature"],
                 "p4_or_adj": row.get("or_adj", "NA"),
+                "p4_or_br_shrunk": row.get("or_br_shrunk", "NA"),
                 "p4_p_adj": row.get("p_adj", "NA"),
                 "n_cases_462k": c_tot,
                 "n_ctrls_462k": u_tot,
