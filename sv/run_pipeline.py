@@ -84,7 +84,7 @@ def run_step(cmd: list[str], env: dict[str, str], log_file: Path | None = None) 
         return proc.wait()
 
 
-def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, str]) -> int:
+def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, str], tag_sfx: str = "") -> int:
     print("=== Cloud Batch Job Summary ===", flush=True)
     for prefix, label in (
         ("p2b-", "Phase 2B (All)"),
@@ -110,9 +110,9 @@ def print_status(gcp_project: str, region: str, gcs_prefix: str, env: dict[str, 
         ("Phase 2B Manta VCFs", f"{gcs_prefix}/phase2b/manta/*.diploidSV.vcf.gz"),
         ("Phase 2B CNVpytor 1kb", f"{gcs_prefix}/phase2b/cnvpytor/*.calls_1kb.tsv"),
         ("Phase 2B Dysgu VCFs", f"{gcs_prefix}/phase2b/dysgu/*.dysgu.vcf.gz"),
-        ("Phase 3 SV Map", f"{gcs_prefix}/phase3/phase3_sv_signature_map.tsv"),
-        ("Phase 4 (1:5) Shards", f"{gcs_prefix}/phase4/npz_1to5/shard_*.npz"),
-        ("Phase 5 (462k) Shards", f"{gcs_prefix}/phase5/npz_462k/shard_*.npz"),
+        (f"Phase 3{tag_sfx} SV Map", f"{gcs_prefix}/phase3{tag_sfx}/phase3_sv_signature_map.tsv"),
+        (f"Phase 4{tag_sfx} (1:5) Shards", f"{gcs_prefix}/phase4{tag_sfx}/npz_1to5/shard_*.npz"),
+        (f"Phase 5{tag_sfx} (462k) Shards", f"{gcs_prefix}/phase5{tag_sfx}/npz_462k/shard_*.npz"),
         ("Parascopy Tier 2 Shards", f"{gcs_prefix}/parascopy/tier2_npz/shard_*.npz"),
         ("Parascopy Tier 3 Shards", f"{gcs_prefix}/parascopy/tier3_npz/shard_*.npz"),
     ]
@@ -172,7 +172,7 @@ def main() -> int:
     logs_dir = REPO_ROOT / "logs"
 
     if args.status:
-        return print_status(args.gcp_project, args.region, args.gcs_prefix, env)
+        return print_status(args.gcp_project, args.region, args.gcs_prefix, env, tag_sfx=tag_sfx)
 
     if not args.phase:
         parser.print_help()

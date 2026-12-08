@@ -24,7 +24,7 @@ for _p in (SRC_DIR, SCRIPTS_DIR):
         sys.path.insert(0, str(_p))
 
 from hedspace.constants import DEFAULT_GCP_PROJECT
-from run_phase2a_pilot5_dsub import stage_dysgu_wheels_if_needed
+from run_phase2a_pilot5_dsub import build_and_upload_call_regions_bed, stage_dysgu_wheels_if_needed
 
 DEFAULT_REF_FASTA = "gs://gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta"
 DEFAULT_REF_FAI = "gs://gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta.fai"
@@ -70,7 +70,10 @@ def main() -> int:
     parser.add_argument("--dysgu-machine-type", default="n2-standard-8")
     parser.add_argument("--dysgu-threads", type=int, default=8)
     parser.add_argument("--dysgu-disk-size", type=int, default=80)
-    parser.add_argument("--dysgu-wheels-tar", default=DEFAULT_DYSGU_WHEELS_TAR)
+    parser.add_argument("--call-bed", default="", help="Override primary chr1-22+X BED GCS URI (default derived from --out-gcs-prefix).")
+    parser.add_argument("--call-tbi", default="", help="Override primary chr1-22+X BED .tbi GCS URI.")
+    parser.add_argument("--cnvpytor-wheels-tar", default="", help="Override cnvpytor_wheels.tar.gz GCS URI.")
+    parser.add_argument("--dysgu-wheels-tar", default="", help="Override dysgu_wheels.tar.gz GCS URI.")
     parser.add_argument("--chunk-size", type=int, default=250, help="Max tasks per dsub submission (avoids API limits).")
     args = parser.parse_args()
 
@@ -78,6 +81,20 @@ def main() -> int:
 
     work_dir = Path("/tmp/phase2b_dsub_work")
     work_dir.mkdir(parents=True, exist_ok=True)
+
+    base_gcs = args.out_gcs_prefix.rstrip("/").rsplit("/", 1)[0]
+    ref_prefix = f"{base_gcs}/phase2a_pilot5"
+    call_bed = args.call_bed or f"{ref_prefix}/ref/primary_chr1_22_X.bed.gz"
+    call_tbi = args.call_tbi or f"{ref_prefix}/ref/primary_chr1_22_X.bed.gz.tbi"
+    cnvpytor_wheels_tar = args.cnvpytor_wheels_tar or f"{ref_prefix}/ref/cnvpytor_wheels.tar.gz"
+
+    if (not args.skip_manta or not args.skip_dysgu) and not args.call_bed:
+        chk_bed = subprocess.run(["gsutil", "-u", args.gcp_project, "ls", call_bed], capture_output=True, text=True)
+        if chk_bed.returncode != 0:
+            fai_local = work_dir / "Homo_sapiens_assembly38.fasta.fai"
+            if not fai_local.exists():
+                subprocess.run(["gsutil", "-u", args.gcp_project, "cp", DEFAULT_REF_FAI, str(fai_local)], check=True)
+            call_bed, call_tbi = build_and_upload_call_regions_bed(fai_local, ref_prefix, args.gcp_project, work_dir)
 
     df = pd.read_csv(args.cases_tsv, sep="\t")
     df["person_id"] = df["person_id"].astype(str)
@@ -110,8 +127,8 @@ def main() -> int:
                     "--input CRAI": r.cram_index_uri,
                     "--input REF_FASTA": DEFAULT_REF_FASTA,
                     "--input REF_FAI": DEFAULT_REF_FAI,
-                    "--input CALL_BED": DEFAULT_CALL_BED,
-                    "--input CALL_TBI": DEFAULT_CALL_TBI,
+                    "--input CALL_BED": call_bed,
+                    "--input CALL_TBI": call_tbi,
                     "--output OUT_VCF": f"{args.out_gcs_prefix}/manta/{tag}.diploidSV.vcf.gz",
                     "--output OUT_TBI": f"{args.out_gcs_prefix}/manta/{tag}.diploidSV.vcf.gz.tbi",
                     "--output OUT_TIMING": f"{args.out_gcs_prefix}/manta/{tag}.timing.txt",
@@ -189,7 +206,7 @@ echo "[Manta] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
                     "--input CRAI": r.cram_index_uri,
                     "--input REF_FASTA": DEFAULT_REF_FASTA,
                     "--input REF_FAI": DEFAULT_REF_FAI,
-                    "--input WHEELS_TAR": DEFAULT_WHEELS_TAR,
+                    "--input WHEELS_TAR": cnvpytor_wheels_tar,
                     "--output OUT_1KB": f"{args.out_gcs_prefix}/cnvpytor/{tag}.calls_1kb.tsv",
                     "--output OUT_10KB": f"{args.out_gcs_prefix}/cnvpytor/{tag}.calls_10kb.tsv",
                     "--output OUT_TIMING": f"{args.out_gcs_prefix}/cnvpytor/{tag}.timing.txt",
@@ -260,7 +277,7 @@ echo "[CNVpytor] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
     # 3. Dysgu submission (idempotent: skip already-existing {tag}.dysgu.vcf.gz)
     if not args.skip_dysgu:
         dysgu_wheels_gcs = stage_dysgu_wheels_if_needed(
-            args.out_gcs_prefix, args.gcp_project, work_dir, custom_gcs=args.dysgu_wheels_tar
+            ref_prefix, args.gcp_project, work_dir, custom_gcs=args.dysgu_wheels_tar
         )
         existing_dysgu = list_existing_gcs_basenames(f"{args.out_gcs_prefix}/dysgu", args.gcp_project)
         d_rows = []
@@ -275,7 +292,7 @@ echo "[CNVpytor] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
                     "--input CRAI": r.cram_index_uri,
                     "--input REF_FASTA": DEFAULT_REF_FASTA,
                     "--input REF_FAI": DEFAULT_REF_FAI,
-                    "--input CALL_BED": DEFAULT_CALL_BED,
+                    "--input CALL_BED": call_bed,
                     "--input WHEELS_TAR": dysgu_wheels_gcs,
                     "--output OUT_VCF": f"{args.out_gcs_prefix}/dysgu/{tag}.dysgu.vcf.gz",
                     "--output OUT_TIMING": f"{args.out_gcs_prefix}/dysgu/{tag}.timing.txt",
