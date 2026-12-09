@@ -340,8 +340,8 @@ def _fetch_gce_token() -> str:
         return str(json.loads(resp.read().decode())["access_token"])
 
 
-def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: int = 8, chunk_mb: int = 32) -> None:
-    """Download gs://bucket/obj via pure-Python GCE metadata OAuth + parallel HTTP Range + os.pwrite."""
+def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: int = 12, chunk_mb: int = 16) -> None:
+    """Download gs://bucket/obj via GCE metadata OAuth + pooled HTTP Range + os.pwrite."""
     assert uri.startswith("gs://"), f"Not a gs:// URI: {uri}"
     bucket, obj = uri[5:].split("/", 1)
     enc_obj = urllib.parse.quote(obj, safe="")
@@ -350,6 +350,17 @@ def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: i
     token = _fetch_gce_token()
     hdrs = {"Authorization": f"Bearer {token}"}
 
+    session = None
+    try:
+        import requests  # type: ignore
+        from requests.adapters import HTTPAdapter  # type: ignore
+
+        session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=max(4, n_threads), pool_maxsize=max(4, n_threads))
+        session.mount("https://", adapter)
+    except Exception:
+        session = None
+
     req = urllib.request.Request(meta_url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=30) as resp:
         size = int(json.loads(resp.read().decode())["size"])
@@ -357,12 +368,14 @@ def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: i
     chunk_bytes = chunk_mb * 1024 * 1024
     if size <= chunk_bytes or n_threads <= 1:
         r2 = urllib.request.Request(media_url, headers=hdrs)
-        with urllib.request.urlopen(r2, timeout=300) as resp, dest.open("wb") as fh:
+        with urllib.request.urlopen(r2, timeout=180) as resp, dest.open("wb") as fh:
             while True:
                 buf = resp.read(4 * 1024 * 1024)
                 if not buf:
                     break
                 fh.write(buf)
+        if session is not None:
+            session.close()
         return
 
     fd = os.open(str(dest), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
@@ -372,15 +385,18 @@ def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: i
 
         def fetch_chunk(span: tuple[int, int]) -> None:
             lo, hi = span
-            for attempt in range(3):
+            for attempt in range(4):
                 try:
                     tok = _fetch_gce_token() if attempt > 0 else token
-                    cr = urllib.request.Request(
-                        media_url,
-                        headers={"Authorization": f"Bearer {tok}", "Range": f"bytes={lo}-{hi}"},
-                    )
-                    with urllib.request.urlopen(cr, timeout=180) as resp:
-                        data = resp.read()
+                    headers = {"Authorization": f"Bearer {tok}", "Range": f"bytes={lo}-{hi}"}
+                    if session is not None:
+                        resp = session.get(media_url, headers=headers, timeout=(15, 45))
+                        resp.raise_for_status()
+                        data = resp.content
+                    else:
+                        cr = urllib.request.Request(media_url, headers=headers)
+                        with urllib.request.urlopen(cr, timeout=45) as resp:
+                            data = resp.read()
                     pos = lo
                     view = memoryview(data)
                     while pos - lo < len(data):
@@ -388,7 +404,7 @@ def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: i
                         pos += n_wr
                     return
                 except Exception:
-                    if attempt == 2:
+                    if attempt == 3:
                         raise
                     time.sleep(1.5 * (attempt + 1))
 
@@ -396,11 +412,13 @@ def _gcs_download_parallel(uri: str, dest: Path, user_project: str, n_threads: i
             list(ex.map(fetch_chunk, ranges))
     finally:
         os.close(fd)
+        if session is not None:
+            session.close()
 
 
 def download_cram_gcloud(cram_uri: str, crai_uri: str, cram_dest: Path, crai_dest: Path, user_project: str) -> None:
     _gcs_download_parallel(crai_uri, crai_dest, user_project, n_threads=1)
-    _gcs_download_parallel(cram_uri, cram_dest, user_project, n_threads=8, chunk_mb=32)
+    _gcs_download_parallel(cram_uri, cram_dest, user_project, n_threads=12, chunk_mb=16)
 
 
 def main() -> int:

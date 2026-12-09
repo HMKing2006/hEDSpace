@@ -94,7 +94,8 @@ def main() -> int:
     parser.add_argument("--n-shards", type=int, default=100)
     parser.add_argument("--machine-type", default="n2-standard-8")
     parser.add_argument("--threads", type=int, default=8)
-    parser.add_argument("--disk-size", type=int, default=120)
+    parser.add_argument("--disk-type", default="pd-ssd")
+    parser.add_argument("--disk-size", type=int, default=500)
     parser.add_argument("--retries", type=int, default=0)
     args = parser.parse_args()
 
@@ -189,6 +190,7 @@ echo "[Phase4] Done ${{SHARD_TAG}} at $(date -u)"
         "--preemptible",
         "--retries", str(args.retries),
         "--machine-type", args.machine_type,
+        "--disk-type", args.disk_type,
         "--disk-size", str(args.disk_size),
         "--boot-disk-size", "40",
         "--image", DEFAULT_IMAGE,
