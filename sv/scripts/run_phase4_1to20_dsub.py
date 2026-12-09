@@ -95,7 +95,7 @@ def main() -> int:
     parser.add_argument("--machine-type", default="n2-standard-8")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--disk-size", type=int, default=120)
-    parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument("--retries", type=int, default=0)
     args = parser.parse_args()
 
     import numpy as np
@@ -197,6 +197,8 @@ echo "[Phase4] Done ${{SHARD_TAG}} at $(date -u)"
         "--tasks", str(tasks_tsv),
         "--script", str(runner_sh),
     ]
+    if args.retries > 0:
+        cmd.append("--wait")
     print(f"[Phase 4] Submitting {len(shard_specs)} Cloud Batch shards...", flush=True)
     subprocess.run(cmd, check=True)
     print("[Phase 4] Submission complete!", flush=True)

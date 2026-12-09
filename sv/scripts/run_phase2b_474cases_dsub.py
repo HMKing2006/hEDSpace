@@ -63,7 +63,7 @@ def main() -> int:
     parser.add_argument("--machine-type", default="n2-standard-8")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--disk-size", type=int, default=100)
-    parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument("--retries", type=int, default=0)
     parser.add_argument("--skip-manta", action="store_true")
     parser.add_argument("--skip-cnvpytor", action="store_true")
     parser.add_argument("--skip-dysgu", action="store_true")
@@ -188,6 +188,8 @@ echo "[Manta] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
                 "--tasks", str(tasks_tsv),
                 "--script", str(manta_script),
             ]
+            if args.retries > 0:
+                cmd.append("--wait")
             print(f"[Manta] Submitting chunk {c_idx} ({len(sub_rows)} tasks)...", flush=True)
             subprocess.run(cmd, check=True)
 
@@ -271,6 +273,8 @@ echo "[CNVpytor] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
                 "--tasks", str(tasks_tsv),
                 "--script", str(pytor_script),
             ]
+            if args.retries > 0:
+                cmd.append("--wait")
             print(f"[CNVpytor] Submitting chunk {c_idx} ({len(sub_rows)} tasks)...", flush=True)
             subprocess.run(cmd, check=True)
 
@@ -355,6 +359,8 @@ echo "[Dysgu] Done ${{SAMPLE_TAG}} in $((T1 - T0))s"
                 "--tasks", str(tasks_tsv),
                 "--script", str(dysgu_script),
             ]
+            if args.retries > 0:
+                cmd.append("--wait")
             print(f"[Dysgu] Submitting chunk {c_idx} ({len(sub_rows)} tasks)...", flush=True)
             subprocess.run(cmd, check=True)
 

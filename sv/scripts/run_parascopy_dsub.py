@@ -259,6 +259,8 @@ echo "[Parascopy] Done ${{SHARD_TAG}} at $(date -u)"
         "--tasks", str(tasks_tsv),
         "--script", str(runner_sh),
     ]
+    if args.retries > 0:
+        cmd.append("--wait")
     print(f"[Parascopy] Launching {job_name} ({len(shard_specs)} shards)...", flush=True)
     subprocess.run(cmd, check=True)
 
@@ -347,11 +349,13 @@ echo "[FitRCCX] Saved RCCX_TNXB.gz at $(date -u)"
         "--network", "global/networks/network",
         "--subnetwork", f"regions/{args.region}/subnetworks/subnetwork",
         "--use-private-address", "--service-account", sa,
-        "--preemptible", "--retries", "1",
+        "--preemptible", "--retries", str(args.retries),
         "--machine-type", "n2-standard-8", "--disk-size", "100", "--boot-disk-size", "30",
         "--image", DEFAULT_IMAGE, "--logging", f"{out_gcs_prefix}/logs/fit_rccx/",
         "--name", "p-para-fit-rccx", "--tasks", str(tasks_tsv), "--script", str(fit_sh),
     ]
+    if args.retries > 0:
+        cmd.append("--wait")
     print(f"[FitRCCX] Launching p-para-fit-rccx across {len(fit_df)} baseline controls...", flush=True)
     subprocess.run(cmd, check=True)
     return 0
@@ -374,7 +378,7 @@ def main() -> int:
     parser.add_argument("--machine-type", default="n2-standard-4")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--disk-size", type=int, default=100)
-    parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument("--retries", type=int, default=0)
     args = parser.parse_args()
 
     work_dir = Path(f"/tmp/parascopy_{args.mode}_work")

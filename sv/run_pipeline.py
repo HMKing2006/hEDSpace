@@ -52,6 +52,7 @@ def build_env() -> dict[str, str]:
     env = os.environ.copy()
     extra_paths = [
         "/opt/conda/envs/jupyter/bin",
+        "/opt/workbench-tools/dsub/bin",
         "/opt/workbench-tools/samtools/bin",
         "/opt/workbench-tools/binaries/bin",
     ]
@@ -144,7 +145,7 @@ def main() -> int:
     parser.add_argument("--match-ratio", type=int, default=5, help="Control:case ratio for Phase 4 / Parascopy Tier 2 (default: 5).")
     parser.add_argument("--n-shards", type=int, default=None, help="Cloud Batch shards (default: 200 for Parascopy Tier 2, 50 for Phase 5, 100 otherwise).")
     parser.add_argument("--run-tag", default="v2", help="Artifact prefix tag isolating Phase 3-5 outputs (default: v2; '' for legacy).")
-    parser.add_argument("--retries", type=int, default=2, help="Cloud Batch Spot preemption retries per task (default: 2).")
+    parser.add_argument("--retries", type=int, default=0, help="Client-side dsub retries per task (0=async fire-and-forget, default; >0 auto-enables --wait).")
     parser.add_argument("--dysgu-machine-type", default="n2-standard-8", help="Machine type for Phase 2B Dysgu tasks (default: n2-standard-8).")
     parser.add_argument("--dysgu-threads", type=int, default=8, help="Threads for Phase 2B Dysgu tasks (default: 8).")
     parser.add_argument("--n-phase5-targets", type=int, default=40, help="Top deduplicated Phase 4 loci forwarded to Phase 5 (default: 40).")
