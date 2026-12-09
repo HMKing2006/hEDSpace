@@ -343,16 +343,27 @@ def _gcs_download_parallel(
     dest: Path,
     user_project: str,
     tok_mgr: MetadataTokenManager,
-    n_threads: int = 8,
-    chunk_mb: int = 32,
+    n_threads: int = 12,
+    chunk_mb: int = 16,
 ) -> None:
-    """Download gs://bucket/obj via MetadataTokenManager + parallel HTTP Range + os.pwrite."""
+    """Download gs://bucket/obj via MetadataTokenManager + pooled HTTP Range + os.pwrite."""
     if not uri.startswith("gs://"):
         raise ValueError(f"Not a gs:// URI: {uri}")
     bucket, obj = uri[5:].split("/", 1)
     enc_obj = urllib.parse.quote(obj, safe="")
     meta_url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{enc_obj}?userProject={user_project}"
     media_url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{enc_obj}?alt=media&userProject={user_project}"
+
+    session = None
+    try:
+        import requests  # type: ignore
+        from requests.adapters import HTTPAdapter  # type: ignore
+
+        session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=max(4, n_threads), pool_maxsize=max(4, n_threads))
+        session.mount("https://", adapter)
+    except Exception:
+        session = None
 
     token = tok_mgr.get()
     req = urllib.request.Request(meta_url, headers={"Authorization": f"Bearer {token}"})
@@ -369,12 +380,14 @@ def _gcs_download_parallel(
     chunk_bytes = chunk_mb * 1024 * 1024
     if size <= chunk_bytes or n_threads <= 1:
         r2 = urllib.request.Request(media_url, headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(r2, timeout=300) as resp, dest.open("wb") as fh:
+        with urllib.request.urlopen(r2, timeout=180) as resp, dest.open("wb") as fh:
             while True:
                 buf = resp.read(4 * 1024 * 1024)
                 if not buf:
                     break
                 fh.write(buf)
+        if session is not None:
+            session.close()
         return
 
     fd = os.open(str(dest), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
@@ -384,15 +397,18 @@ def _gcs_download_parallel(
 
         def fetch_chunk(span: tuple[int, int]) -> None:
             lo, hi = span
-            for attempt in range(3):
+            for attempt in range(4):
                 tok = tok_mgr.get()
                 try:
-                    cr = urllib.request.Request(
-                        media_url,
-                        headers={"Authorization": f"Bearer {tok}", "Range": f"bytes={lo}-{hi}"},
-                    )
-                    with urllib.request.urlopen(cr, timeout=180) as resp:
-                        data = resp.read()
+                    headers = {"Authorization": f"Bearer {tok}", "Range": f"bytes={lo}-{hi}"}
+                    if session is not None:
+                        resp = session.get(media_url, headers=headers, timeout=(15, 45))
+                        resp.raise_for_status()
+                        data = resp.content
+                    else:
+                        cr = urllib.request.Request(media_url, headers=headers)
+                        with urllib.request.urlopen(cr, timeout=45) as resp:
+                            data = resp.read()
                     pos = lo
                     view = memoryview(data)
                     while pos - lo < len(data):
@@ -401,7 +417,7 @@ def _gcs_download_parallel(
                     return
                 except Exception:
                     tok_mgr.invalidate(tok)
-                    if attempt == 2:
+                    if attempt == 3:
                         raise
                     time.sleep(1.5 * (attempt + 1))
 
@@ -409,6 +425,8 @@ def _gcs_download_parallel(
             list(ex.map(fetch_chunk, ranges))
     finally:
         os.close(fd)
+        if session is not None:
+            session.close()
 
 
 def score_single_sample(
@@ -636,6 +654,7 @@ def run_fit_custom_locus(
     n_total = len(samples)
     tok_mgr = MetadataTokenManager(refresh_sec=900)
     ok_records: list[tuple[Path, str, int, Path]] = []
+    try_remote = True
 
     for i, (pid, sex_b, cram_u, crai_u) in enumerate(samples):
         cram_local = tmp_cram / "sample.cram"
@@ -647,74 +666,147 @@ def run_fit_custom_locus(
         dt_dl = 0.0
         dt_d = 0.0
         dt_v = 0.0
+        sample_done = False
         try:
-            t_dl0 = time.time()
-            _gcs_download_parallel(crai_u, crai_local, user_project, tok_mgr, n_threads=1)
-            _gcs_download_parallel(cram_u, cram_local, user_project, tok_mgr, n_threads=8, chunk_mb=32)
-            dt_dl = time.time() - t_dl0
-            one_list.write_text(f"{cram_local} {pid}\n")
-
-            t_d0 = time.time()
-            depth_ok = False
-            for attempt in range(2):
+            if try_remote:
+                cram_arg = cram_u if crai_u == f"{cram_u}.crai" else f"{cram_u}##idx##{crai_u}"
+                one_list.write_text(f"{cram_arg} {pid}\n")
+                env_r = os.environ.copy()
+                env_r["GCS_OAUTH_TOKEN"] = tok_mgr.get()
+                env_r["GCS_REQUESTER_PAYS_PROJECT"] = user_project
+                t_d0 = time.time()
                 if depth_i.exists():
                     shutil.rmtree(depth_i, ignore_errors=True)
-                res_d = subprocess.run(
-                    [
-                        "parascopy", "depth",
-                        "-I", str(one_list),
-                        "-f", str(ref_fasta),
-                        "-g", "hg38-fast",
-                        "-@", str(threads),
-                        "-o", str(depth_i),
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                if res_d.returncode == 0:
-                    depth_ok = True
-                    break
-                if attempt == 1:
-                    err_s = _redact_pids(res_d.stderr[-300:], [pid]).strip()
-                    print(f"  [Warn] fit depth failed idx={i}: {err_s}", flush=True)
-            dt_d = time.time() - t_d0
+                try:
+                    res_dr = subprocess.run(
+                        [
+                            "parascopy", "depth",
+                            "-I", str(one_list),
+                            "-f", str(ref_fasta),
+                            "-g", "hg38-fast",
+                            "-@", str(threads),
+                            "-o", str(depth_i),
+                        ],
+                        env=env_r,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                    )
+                    rc_dr = res_dr.returncode
+                except subprocess.TimeoutExpired:
+                    rc_dr = -1
+                dt_d = time.time() - t_d0
 
-            if not depth_ok:
-                continue
+                if rc_dr == 0:
+                    t_v0 = time.time()
+                    try:
+                        res_vr = subprocess.run(
+                            [
+                                "samtools", "view",
+                                "-@", str(threads),
+                                "-b", "-M",
+                                "-T", str(ref_fasta),
+                                "-L", str(slice_bed),
+                                "-o", str(bam_i),
+                                cram_arg,
+                            ],
+                            env=env_r,
+                            capture_output=True,
+                            text=True,
+                            timeout=180,
+                        )
+                        rc_vr = res_vr.returncode
+                    except subprocess.TimeoutExpired:
+                        rc_vr = -1
+                    if rc_vr == 0:
+                        res_ixr = subprocess.run(
+                            ["samtools", "index", "-@", str(threads), str(bam_i)],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                        )
+                        dt_v = time.time() - t_v0
+                        if res_ixr.returncode == 0:
+                            ok_records.append((bam_i, pid, sex_b, depth_i))
+                            sample_done = True
+                        else:
+                            bam_i.unlink(missing_ok=True)
+                            bai_i.unlink(missing_ok=True)
+                            shutil.rmtree(depth_i, ignore_errors=True)
+                    else:
+                        bam_i.unlink(missing_ok=True)
+                        shutil.rmtree(depth_i, ignore_errors=True)
+                else:
+                    shutil.rmtree(depth_i, ignore_errors=True)
+                    if i == 0:
+                        print("[FitCustom] Remote GCS streaming unavailable for parascopy depth; falling back to pooled local CRAM download", flush=True)
+                        try_remote = False
 
-            t_v0 = time.time()
-            res_v = subprocess.run(
-                [
-                    "samtools", "view",
-                    "-@", str(threads),
-                    "-b",
-                    "-M",
-                    "-T", str(ref_fasta),
-                    "-L", str(slice_bed),
-                    "-o", str(bam_i),
-                    str(cram_local),
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if res_v.returncode != 0:
-                bam_i.unlink(missing_ok=True)
-                print(f"  [Warn] samtools view failed idx={i}: {res_v.stderr[-300:].strip()}", flush=True)
-                continue
+            if not sample_done and not try_remote:
+                t_dl0 = time.time()
+                _gcs_download_parallel(crai_u, crai_local, user_project, tok_mgr, n_threads=1)
+                _gcs_download_parallel(cram_u, cram_local, user_project, tok_mgr, n_threads=12, chunk_mb=16)
+                dt_dl = time.time() - t_dl0
+                one_list.write_text(f"{cram_local} {pid}\n")
 
-            res_ix = subprocess.run(
-                ["samtools", "index", "-@", str(threads), str(bam_i)],
-                capture_output=True,
-                text=True,
-            )
-            dt_v = time.time() - t_v0
-            if res_ix.returncode != 0:
-                bam_i.unlink(missing_ok=True)
-                bai_i.unlink(missing_ok=True)
-                print(f"  [Warn] samtools index failed idx={i}: {res_ix.stderr[-300:].strip()}", flush=True)
-                continue
+                t_d0 = time.time()
+                depth_ok = False
+                for attempt in range(2):
+                    if depth_i.exists():
+                        shutil.rmtree(depth_i, ignore_errors=True)
+                    res_d = subprocess.run(
+                        [
+                            "parascopy", "depth",
+                            "-I", str(one_list),
+                            "-f", str(ref_fasta),
+                            "-g", "hg38-fast",
+                            "-@", str(threads),
+                            "-o", str(depth_i),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if res_d.returncode == 0:
+                        depth_ok = True
+                        break
+                    if attempt == 1:
+                        err_s = _redact_pids(res_d.stderr[-300:], [pid]).strip()
+                        print(f"  [Warn] fit depth failed idx={i}: {err_s}", flush=True)
+                dt_d = time.time() - t_d0
 
-            ok_records.append((bam_i, pid, sex_b, depth_i))
+                if depth_ok:
+                    t_v0 = time.time()
+                    res_v = subprocess.run(
+                        [
+                            "samtools", "view",
+                            "-@", str(threads),
+                            "-b",
+                            "-M",
+                            "-T", str(ref_fasta),
+                            "-L", str(slice_bed),
+                            "-o", str(bam_i),
+                            str(cram_local),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if res_v.returncode != 0:
+                        bam_i.unlink(missing_ok=True)
+                        print(f"  [Warn] samtools view failed idx={i}: {res_v.stderr[-300:].strip()}", flush=True)
+                    else:
+                        res_ix = subprocess.run(
+                            ["samtools", "index", "-@", str(threads), str(bam_i)],
+                            capture_output=True,
+                            text=True,
+                        )
+                        dt_v = time.time() - t_v0
+                        if res_ix.returncode != 0:
+                            bam_i.unlink(missing_ok=True)
+                            bai_i.unlink(missing_ok=True)
+                            print(f"  [Warn] samtools index failed idx={i}: {res_ix.stderr[-300:].strip()}", flush=True)
+                        else:
+                            ok_records.append((bam_i, pid, sex_b, depth_i))
+                            sample_done = True
         except Exception as exc:
             shutil.rmtree(depth_i, ignore_errors=True)
             bam_i.unlink(missing_ok=True)
