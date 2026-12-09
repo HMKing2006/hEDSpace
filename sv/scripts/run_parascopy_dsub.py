@@ -275,8 +275,8 @@ def run_fit_rccx(out_gcs_prefix: str, gcp_project: str, args: argparse.Namespace
     if "is_heds_case" not in man.columns and "label" in man.columns:
         man["is_heds_case"] = man["label"].astype(int)
     ctrls = man[man["is_heds_case"] == 0].copy()
-    parts = [grp.sample(n=min(50, len(grp)), random_state=42) for _, grp in ctrls.groupby("site_id") if len(grp) > 0]
-    fit_df = pd.concat(parts, ignore_index=True).head(150)
+    parts = [grp.sample(n=min(30, len(grp)), random_state=42) for _, grp in ctrls.groupby("site_id") if len(grp) > 0]
+    fit_df = pd.concat(parts, ignore_index=True).head(90)
     if "sex_binary" not in fit_df.columns:
         fit_df["sex_binary"] = (fit_df["sex_at_birth"].astype(str).str.upper().str.startswith("F")).astype(int)
 

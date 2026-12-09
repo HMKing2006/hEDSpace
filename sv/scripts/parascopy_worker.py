@@ -644,11 +644,17 @@ def run_fit_custom_locus(
         depth_i = depths_root / f"s_{i}"
         bam_i = bams_root / f"s_{i}.bam"
         bai_i = Path(f"{bam_i}.bai")
+        dt_dl = 0.0
+        dt_d = 0.0
+        dt_v = 0.0
         try:
+            t_dl0 = time.time()
             _gcs_download_parallel(crai_u, crai_local, user_project, tok_mgr, n_threads=1)
             _gcs_download_parallel(cram_u, cram_local, user_project, tok_mgr, n_threads=8, chunk_mb=32)
+            dt_dl = time.time() - t_dl0
             one_list.write_text(f"{cram_local} {pid}\n")
 
+            t_d0 = time.time()
             depth_ok = False
             for attempt in range(2):
                 if depth_i.exists():
@@ -671,15 +677,18 @@ def run_fit_custom_locus(
                 if attempt == 1:
                     err_s = _redact_pids(res_d.stderr[-300:], [pid]).strip()
                     print(f"  [Warn] fit depth failed idx={i}: {err_s}", flush=True)
+            dt_d = time.time() - t_d0
 
             if not depth_ok:
                 continue
 
+            t_v0 = time.time()
             res_v = subprocess.run(
                 [
                     "samtools", "view",
                     "-@", str(threads),
                     "-b",
+                    "-M",
                     "-T", str(ref_fasta),
                     "-L", str(slice_bed),
                     "-o", str(bam_i),
@@ -698,6 +707,7 @@ def run_fit_custom_locus(
                 capture_output=True,
                 text=True,
             )
+            dt_v = time.time() - t_v0
             if res_ix.returncode != 0:
                 bam_i.unlink(missing_ok=True)
                 bai_i.unlink(missing_ok=True)
@@ -715,10 +725,11 @@ def run_fit_custom_locus(
             crai_local.unlink(missing_ok=True)
             one_list.unlink(missing_ok=True)
 
-        if (i + 1) % 10 == 0 or (i + 1) == n_total:
+        if i == 0 or (i + 1) % 5 == 0 or (i + 1) == n_total:
             el = time.time() - t0
             print(
-                f"[FitCustom] {i + 1}/{n_total} processed (ok={len(ok_records)}, avg={el / (i + 1):.1f}s/CRAM)",
+                f"[FitCustom] {i + 1}/{n_total} processed (ok={len(ok_records)}, "
+                f"last: dl={dt_dl:.1f}s depth={dt_d:.1f}s slice={dt_v:.1f}s, avg={el / (i + 1):.1f}s/CRAM)",
                 flush=True,
             )
 
