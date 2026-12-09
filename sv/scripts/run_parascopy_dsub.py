@@ -251,6 +251,7 @@ echo "[Parascopy] Done ${{SHARD_TAG}} at $(date -u)"
         "--preemptible",
         "--retries", str(args.retries),
         "--machine-type", args.machine_type,
+        "--disk-type", args.disk_type,
         "--disk-size", str(args.disk_size),
         "--boot-disk-size", "30",
         "--image", DEFAULT_IMAGE,
@@ -275,8 +276,8 @@ def run_fit_rccx(out_gcs_prefix: str, gcp_project: str, args: argparse.Namespace
     if "is_heds_case" not in man.columns and "label" in man.columns:
         man["is_heds_case"] = man["label"].astype(int)
     ctrls = man[man["is_heds_case"] == 0].copy()
-    parts = [grp.sample(n=min(24, len(grp)), random_state=42) for _, grp in ctrls.groupby("site_id") if len(grp) > 0]
-    fit_df = pd.concat(parts, ignore_index=True).head(72)
+    parts = [grp.sample(n=min(22, len(grp)), random_state=42) for _, grp in ctrls.groupby("site_id") if len(grp) > 0]
+    fit_df = pd.concat(parts, ignore_index=True).head(66)
     if "sex_binary" not in fit_df.columns:
         fit_df["sex_binary"] = (fit_df["sex_at_birth"].astype(str).str.upper().str.startswith("F")).astype(int)
 
@@ -350,7 +351,7 @@ echo "[FitRCCX] Saved RCCX_TNXB.gz at $(date -u)"
         "--subnetwork", f"regions/{args.region}/subnetworks/subnetwork",
         "--use-private-address", "--service-account", sa,
         "--preemptible", "--retries", str(args.retries),
-        "--machine-type", "n2-standard-8", "--disk-size", "100", "--boot-disk-size", "30",
+        "--machine-type", "n2-standard-8", "--disk-type", "pd-ssd", "--disk-size", "500", "--boot-disk-size", "30",
         "--image", DEFAULT_IMAGE, "--logging", f"{out_gcs_prefix}/logs/fit_rccx/",
         "--name", "p-para-fit-rccx", "--tasks", str(tasks_tsv), "--script", str(fit_sh),
     ]
@@ -377,7 +378,8 @@ def main() -> int:
     parser.add_argument("--n-shards", type=int, default=50)
     parser.add_argument("--machine-type", default="n2-standard-4")
     parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--disk-size", type=int, default=100)
+    parser.add_argument("--disk-type", default="pd-ssd")
+    parser.add_argument("--disk-size", type=int, default=300)
     parser.add_argument("--retries", type=int, default=0)
     args = parser.parse_args()
 
