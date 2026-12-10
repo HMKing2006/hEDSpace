@@ -1,0 +1,15 @@
+metric,value
+manta_case_vcfs_merged,471
+cnvpytor_case_tables_merged,473
+total_consensus_svs_ge3_cases,45342
+chrx_consensus_svs_ge3_cases,1844
+feature_ratio_large_cnvs,7076
+feature_sr_short_or_ins_inv_bnd,38266
+svtype_DEL,22249
+svtype_DUP,4258
+svtype_INS,12449
+svtype_INV,0
+svtype_BND,6386
+caller_cnvpytor,2244
+caller_cnvpytor_manta,871
+caller_manta,42227
