@@ -1,79 +1,49 @@
 % Oxford University Press Bioinformatics Original Paper format
-% Standalone two-column LaTeX template; swap \documentclass for oup-authoring-template.cls
-% and publisher frontmatter macros upon journal submission if requested.
-\documentclass[10pt,twocolumn]{article}
+% Official oup-authoring-template (Contemporary large two-column Overleaf style)
+\documentclass[unnumsec,namedate,webpdf,contemporary,large]{oup-authoring-template}
 
-\usepackage[top=0.72in,bottom=0.72in,left=0.62in,right=0.62in]{geometry}
-\usepackage[T1]{fontenc}
-\usepackage{lmodern}
-\usepackage{amsmath,amssymb}
-\usepackage{booktabs}
-\usepackage{graphicx}
-\usepackage{natbib}
-\usepackage{hyperref}
-\usepackage{microtype}
-\usepackage{xcolor}
-\usepackage{fancyhdr}
-\usepackage{titlesec}
-\usepackage{enumitem}
-\usepackage{caption}
-
-\definecolor{oupblue}{HTML}{003865}
-\definecolor{ouprule}{HTML}{4A6B82}
-\definecolor{muted}{HTML}{555555}
-
-\hypersetup{
-  colorlinks=true,
-  linkcolor=oupblue,
-  citecolor=oupblue,
-  urlcolor=oupblue
-}
-
-\setlength{\columnsep}{0.22in}
-\setlength{\parskip}{2pt}
-\captionsetup{font={small},labelfont={bf,color=oupblue}}
-
-\titleformat{\section}{\large\bfseries\color{oupblue}}{\thesection}{0.6em}{}[\vspace{-3pt}\color{ouprule}\rule{\columnwidth}{0.4pt}]
-\titleformat{\subsection}{\normalsize\bfseries\color{black}}{\thesubsection}{0.5em}{}
-\titleformat{\subsubsection}{\small\bfseries\itshape\color{black}}{\thesubsubsection}{0.5em}{}
-
-\pagestyle{fancy}
-\fancyhf{}
-\fancyhead[L]{\footnotesize\color{muted}\textit{Bioinformatics} Original Paper \quad|\quad Genome analysis}
-\fancyhead[R]{\footnotesize\color{muted}King and Kollu (2026)}
-\fancyfoot[C]{\footnotesize\color{muted}\thepage}
-\renewcommand{\headrulewidth}{0.4pt}
+\graphicspath{{figures/}}
+\newcommand{\societylogo}{}
 
 \begin{document}
 
-\twocolumn[{%
-\vspace{-14pt}
-\noindent{\footnotesize\bfseries\color{oupblue}\MakeUppercase{Genome analysis} \quad/\quad \textcolor{ouprule}{Genetics and population analysis}}\par
-\vspace{2pt}
-\noindent{\color{oupblue}\rule{\textwidth}{1.2pt}}\par
-\vspace{6pt}
-{\LARGE\bfseries\raggedright From Confounded Machine Learning to Scalable Structural Variant Discovery: Informatics Pitfalls and Lessons for Genetic Studies of Hypermobile Ehlers--Danlos Syndrome Across 485,104 \emph{All of Us} Genomes\par}
-\vspace{8pt}
-{\large\raggedright\textbf{Hunter King$^{1,*}$ and Ashrith Kollu$^{2}$}\par}
-\vspace{4pt}
-{\small\raggedright\color{muted}
-$^{1}$Department of Electrical and Computer Engineering, Whiting School of Engineering, Johns Hopkins University, Baltimore, MD 21218, USA\\
-$^{2}$Department of Biomedical Engineering, Whiting School of Engineering, Johns Hopkins University, Baltimore, MD 21218, USA\\
-$^{*}$To whom correspondence should be addressed.\par}
-\vspace{6pt}
-\noindent{\color{ouprule}\rule{\textwidth}{0.6pt}}
-\vspace{4pt}
-\noindent{\large\bfseries\color{oupblue} Abstract}\par\vspace{3pt}
-{\small
-\noindent\textbf{Motivation:} Hypermobile Ehlers--Danlos syndrome (hEDS) is the most common Ehlers--Danlos subtype yet lacks a confirmed molecular diagnosis. Computational searches for hEDS genetics in population biobanks ($\sim$0.1\% EHR prevalence) face two severe informatics hazards: machine-learning (ML) classifiers readily exploit demographic and population-structure skew or overfit high-dimensional variant blocks, whereas standard short-read single-nucleotide variant (SNV) pipelines overlook structural variants (SVs), copy-number variants (CNVs), variable-number tandem repeats (VNTRs), and duplicated loci. We evaluated both regimes in \emph{All of Us} Controlled Tier Dataset v9 (CDRv9) to establish what current biobank data support genetically and to provide a reproducible informatics blueprint for future hEDS discovery.\par\vspace{2pt}
-\noindent\textbf{Results:} Across 485,104 unrelated participants (555 hEDS cases, 484,549 controls; 0.114\% prevalence), a demographic and ancestry principal-component baseline (Stage 0) achieved 5-fold outer precision--recall AUC (PR-AUC) 0.0073 (ROC-AUC 0.8672) on natural prevalence, but collapsed to chance (ROC-AUC 0.5030) in 1:20 age-, sex-, and ancestry-matched controls. Common variants (Stage 1), coding gene rollups (Stage 2), rare deleterious burdens (Stage 3; \texttt{compact} MLP PR-AUC 0.0074 vs.\ 0.0066; matched ROC-AUC 0.4941), canonical Mendelian connective-tissue gene panels (44 genes; $\text{OR} = 1.098$, $p = 0.539$), chromosomal aneuploidy screens, and covariate-residualized t-SNE/UMAP/PCA embeddings (15-NN ROC-AUC 0.488--0.545) yielded zero reproducible lift. Pivoting to structural variation, \textbf{Study A} screened 40,675 biallelic SVs and 563 multiallelic CNVs in \texttt{AoU\_srWGS\_SV.v9} (75 cases vs.\ 1,579 matched controls), audited top hits across 81,249 participants, and replicated six candidates in 480 unseen case CRAMs vs.\ 960 controls. A 45.6\,kb \texttt{TPSAB1/TPSB2/TPSD1} duplication causing hereditary alpha-tryptasemia (H$\alpha$T, an autosomal-dominant trait elevating basal serum tryptase) was the sole clinically validated subgroup modifier---enriching across 500 carriers for mast-cell activation/anaphylaxis ($\text{OR} = 2.50$, $p = 4.56 \times 10^{-3}$) and elevated serum tryptase ($p = 9.59 \times 10^{-3}$) and recovering true $\sim$4--5\% population H$\alpha$T prevalence in independent CRAMs (5.21\% vs.\ 4.17\%, $\text{OR} = 1.25$)---whereas \texttt{CACNA1H} and \texttt{BRD1} were ruled out and \texttt{TRIM52} showed modest batch-adjusted replication ($\text{OR}_{\text{M3}} = 1.47$, $p = 0.099$). \textbf{Study B} built an economical ($\sim$\$100--\$150) case-first de novo SV/CNV pipeline across 547 pure hEDS cases (excluding Mendelian/chromosomal mimics): an initial \texttt{Manta+CNVpytor} catalog (45,342 SVs) verified in 355,372 CRAMs nominated intronic \texttt{CTNND2} 58\,bp DUP/INS ($\text{OR}_{\text{M3}} = 9.71$, $p = 7.98 \times 10^{-9}$) and \texttt{SEC23A}-proximal 65\,bp DEL ($\text{OR}_{\text{M3}} = 2.16$, $p = 8.81 \times 10^{-6}$). Upgrading to \texttt{Manta+CNVpytor+Dysgu} plus 4,144 VNTRs (87,416 loci; 97,349 features) and verifying top hits across up to 430,470 CRAMs (523 cases vs.\ 429,947 controls) with truncated-binomial ascertainment control and $N = 70$ held-out case replication filtered out ascertainment failures (\texttt{HLA-F-AS1}, \texttt{COL19A1}, \texttt{ATP8B1}) and isolated candidate risk loci near \texttt{MEX3C} ($\text{OR}_{\text{M3}} = 3.44$, held-out $\text{OR} = 5.00$), \texttt{OR6B3} ($\text{OR}_{\text{M3}} = 4.83$, held-out $\text{OR} = 9.31$), \texttt{CEP89} ($\text{OR}_{\text{M3}} = 1.42$, held-out $\text{OR} = 2.20$), and \texttt{STS}, plus a protective candidate near \texttt{LZTS1} ($\text{OR}_{\text{M3}} = 0.51$, held-out $\text{OR} = 0.24$), pending long-read breakpoint verification. Paralog-aware \texttt{Parascopy} across 18 dark-genome loci yielded no FDR-significant global driver (nominal \texttt{C4A}/\texttt{RCCX\_TNXB} gain $\text{OR} = 1.36$--$1.37$, $p = 0.012$--$0.014$). Overall, no universal monogenic or SNV/indel marker explains broad hEDS at $N \approx 550$ cases; progress requires matched/stratified cohort design, endophenotype stratification, and held-out-validated, long-read-confirmed SV/dark-genome pipelines.\par\vspace{2pt}
-\noindent\textbf{Availability and implementation:} Python ML pipelines, Cloud Batch (\texttt{dsub}) SV/CNV workflows, and policy-compliant summary tables are available at \url{https://github.com/HMKing2006/hEDSpace}.\par\vspace{1pt}
-\noindent\textbf{Contact:} \href{mailto:hking22@jh.edu}{hking22@jh.edu}\par\vspace{1pt}
-\noindent\textbf{Supplementary information:} Aggregate tables and extended diagnostics are archived in the repository \texttt{results/} and \texttt{sv/results/} directories.\par}
-\vspace{4pt}
-\noindent{\color{oupblue}\rule{\textwidth}{1.0pt}}
-\vspace{4pt}
-}]
+\journaltitle{Bioinformatics}
+\DOI{DOI added during production}
+\copyrightyear{2026}
+\pubyear{2026}
+\vol{XX}
+\issue{x}
+\access{Published: Date added during production}
+\appnotes{Original Paper}
+
+\firstpage{1}
+
+\subtitle{Genome analysis}
+
+\title[Informatics Pitfalls and SV Discovery in hEDS]{From Confounded Machine Learning to Scalable Structural Variant Discovery: Informatics Pitfalls and Lessons for Genetic Studies of Hypermobile Ehlers--Danlos Syndrome Across 485,104 \emph{All of Us} Genomes}
+
+\author[1,$\ast$]{Hunter King}
+\author[2]{Ashrith Kollu}
+
+\address[1]{\orgdiv{Department of Electrical and Computer Engineering}, \orgname{Whiting School of Engineering, Johns Hopkins University}, \orgaddress{Baltimore, \postcode{21218}, \state{MD}, \country{USA}}}
+\address[2]{\orgdiv{Department of Biomedical Engineering}, \orgname{Whiting School of Engineering, Johns Hopkins University}, \orgaddress{Baltimore, \postcode{21218}, \state{MD}, \country{USA}}}
+
+\corresp[$\ast$]{Corresponding author. \href{mailto:hking16@jh.edu}{hking16@jh.edu}}
+
+%\received{Date}{0}{2026}
+%\revised{Date}{0}{2026}
+%\accepted{Date}{0}{2026}
+
+\abstract{
+\textbf{Motivation:} Hypermobile Ehlers--Danlos syndrome (hEDS) is the most common Ehlers--Danlos subtype yet lacks a confirmed molecular diagnosis. Computational searches for hEDS genetics in population biobanks ($\sim$0.1\% EHR prevalence) face two severe informatics hazards: machine-learning (ML) classifiers readily exploit demographic and population-structure skew or overfit high-dimensional variant blocks, whereas standard short-read single-nucleotide variant (SNV) pipelines overlook structural variants (SVs), copy-number variants (CNVs), variable-number tandem repeats (VNTRs), and duplicated loci. We evaluated both regimes in \emph{All of Us} Controlled Tier Dataset v9 (CDRv9) to establish what current biobank data support genetically and to provide a reproducible informatics blueprint for future hEDS discovery.\\
+\textbf{Results:} Across 485,104 unrelated participants (555 hEDS cases, 484,549 controls; 0.114\% prevalence), a demographic and ancestry principal-component baseline (Stage 0) achieved 5-fold outer precision--recall AUC (PR-AUC) 0.0073 (ROC-AUC 0.8672) on natural prevalence, but collapsed to chance (ROC-AUC 0.5030) in 1:20 age-, sex-, and ancestry-matched controls. Common variants (Stage 1), coding gene rollups (Stage 2), rare deleterious burdens (Stage 3; \texttt{compact} MLP PR-AUC 0.0074 vs.\ 0.0066; matched ROC-AUC 0.4941), canonical Mendelian connective-tissue gene panels (44 genes; $\text{OR} = 1.098$, $p = 0.539$), chromosomal aneuploidy screens, and covariate-residualized t-SNE/UMAP/PCA embeddings (15-NN ROC-AUC 0.488--0.545) yielded zero reproducible lift. Pivoting to structural variation, \textbf{Study A} screened 40,675 biallelic SVs and 563 multiallelic CNVs in \texttt{AoU\_srWGS\_SV.v9} (75 cases vs.\ 1,579 matched controls), audited top hits across 81,249 participants, and replicated six candidates in 480 unseen case CRAMs vs.\ 960 controls. A 45.6\,kb \texttt{TPSAB1/TPSB2/TPSD1} duplication causing hereditary alpha-tryptasemia (H$\alpha$T, an autosomal-dominant trait elevating basal serum tryptase) was the sole clinically validated subgroup modifier---enriching across 500 carriers for mast-cell activation/anaphylaxis ($\text{OR} = 2.50$, $p = 4.56 \times 10^{-3}$) and elevated serum tryptase ($p = 9.59 \times 10^{-3}$) and recovering true $\sim$4--5\% population H$\alpha$T prevalence in independent CRAMs (5.21\% vs.\ 4.17\%, $\text{OR} = 1.25$)---whereas \texttt{CACNA1H} and \texttt{BRD1} were ruled out and \texttt{TRIM52} showed modest batch-adjusted replication ($\text{OR}_{\text{M3}} = 1.47$, $p = 0.099$). \textbf{Study B} built an economical ($\sim$\$100--\$150) case-first de novo SV/CNV pipeline across 547 pure hEDS cases (excluding Mendelian/chromosomal mimics): an initial \texttt{Manta+CNVpytor} catalog (45,342 SVs) verified in 355,372 CRAMs nominated intronic \texttt{CTNND2} 58\,bp DUP/INS ($\text{OR}_{\text{M3}} = 9.71$, $p = 7.98 \times 10^{-9}$) and \texttt{SEC23A}-proximal 65\,bp DEL ($\text{OR}_{\text{M3}} = 2.16$, $p = 8.81 \times 10^{-6}$). Upgrading to \texttt{Manta+CNVpytor+Dysgu} plus 4,144 VNTRs (87,416 loci; 97,349 features) and verifying top hits across up to 430,470 CRAMs (523 cases vs.\ 429,947 controls) with truncated-binomial ascertainment control and $N = 70$ held-out case replication filtered out ascertainment failures (\texttt{HLA-F-AS1}, \texttt{COL19A1}, \texttt{ATP8B1}) and isolated candidate risk loci near \texttt{MEX3C} ($\text{OR}_{\text{M3}} = 3.44$, held-out $\text{OR} = 5.00$), \texttt{OR6B3} ($\text{OR}_{\text{M3}} = 4.83$, held-out $\text{OR} = 9.31$), \texttt{CEP89} ($\text{OR}_{\text{M3}} = 1.42$, held-out $\text{OR} = 2.20$), and \texttt{STS}, plus a protective candidate near \texttt{LZTS1} ($\text{OR}_{\text{M3}} = 0.51$, held-out $\text{OR} = 0.24$), pending long-read breakpoint verification. Paralog-aware \texttt{Parascopy} across 18 dark-genome loci yielded no FDR-significant global driver (nominal \texttt{C4A}/\texttt{RCCX\_TNXB} gain $\text{OR} = 1.36$--$1.37$, $p = 0.012$--$0.014$). Overall, no universal monogenic or SNV/indel marker explains broad hEDS at $N \approx 550$ cases; progress requires matched/stratified cohort design, endophenotype stratification, and held-out-validated, long-read-confirmed SV/dark-genome pipelines.\\
+\textbf{Availability and implementation:} Python ML pipelines, Cloud Batch (\texttt{dsub}) SV/CNV workflows, and policy-compliant summary tables are available at \url{https://github.com/HMKing2006/hEDSpace}.\\
+\textbf{Contact:} \href{mailto:hking16@jh.edu}{hking16@jh.edu}\\
+\textbf{Supplementary information:} Aggregate tables and extended diagnostics are archived in the repository \texttt{results/} and \texttt{sv/results/} directories.}
+
+\keywords{hypermobile Ehlers--Danlos syndrome, structural variants, All of Us, biobank machine learning, copy-number variation, dark genome}
+
+\maketitle
 
 \section{Introduction}
 Hypermobile Ehlers--Danlos syndrome (hEDS) is the most prevalent heritable connective-tissue disorder within the Ehlers--Danlos spectrum, yet unlike the 12 monogenic EDS subtypes caused by pathogenic variants in structural collagens, collagen-modifying enzymes, or extracellular-matrix (ECM) proteoglycans, its molecular etiology remains unresolved \citep{Malfait2017}. Population-scale biobanks linking longitudinal electronic health records (EHR) with short-read whole-genome sequencing (srWGS), such as the \emph{All of Us} Research Program \citep{AllOfUs2019,AllOfUs2024}, provide unprecedented scale to test competing genetic hypotheses---ranging from common polygenic risk and rare coding burdens to structural variants (SVs), copy-number variants (CNVs), variable-number tandem repeats (VNTRs), and paralogous segmental duplications.
@@ -87,13 +57,13 @@ To address both challenges in \emph{All of Us} Controlled Tier Dataset v9 (CDRv9
 \subsection{Cohort construction and phenotype refinement}
 Participants were ascertained from \emph{All of Us} CDRv9 EHR and srWGS data under Researcher Workbench policies. Cases were identified using the specific standard OMOP condition concept \emph{Hypermobile Ehlers--Danlos syndrome} (OMOP 4148925; SNOMED CT 30652003; $N = 700$ prior to exclusions), intentionally omitting generic unspecified Ehlers--Danlos codes (ICD-10-CM Q79.60/Q79.69) from initial inclusion to prevent contamination by unsubtyped classical or vascular EDS. Excluding 42 participants with co-occurring diagnoses across 14 monogenic EDS or hereditary connective-tissue disorders (classical, vascular, arthrochalasia, dermatosparaxis, classical-like, brittle cornea, Marfan, Loeys--Dietz, osteogenesis imperfecta, Stickler, pseudoxanthoma elasticum, and hereditary cutis laxa, plus ICD-10-CM Q79.61/Q79.63) left $N = 658$ candidate cases.
 
-Requiring EHR records, srWGS ancestry principal components (\texttt{ancestry\_preds.tsv}), passing release sample QC (\texttt{flagged\_samples.tsv}), and case-preferential kinship pruning (\texttt{samples\_relatedness.tsv}; $O((V+E)\log V)$ priority-queue pruning across 55,907 related pairs ensuring no relatives span cross-validation folds) yielded the Part I analytic cohort of $N_{\text{case}} = 555$ cases (485 EUR, 45 AMR, and 25 Other/Unknown combined for small-cell compliance; $>90\%$ female at birth) and $N_{\text{control}} = 484{,}549$ eligible controls without EDS, monogenic connective-tissue disorders, or hypermobility spectrum disorder (HSD) diagnoses ($N_{\text{total}} = 485{,}104$; natural prevalence 0.1144\%). A secondary 1:20 matched manifest ($N_{\text{case}} = 555$, $N_{\text{control}} = 11{,}100$, $N_{\text{total}} = 11{,}655$) paired each case with 20 controls exact on predicted genetic ancestry and sex at birth and nearest on standardized Euclidean distance across \texttt{PC1}--\texttt{PC10} and \texttt{age\_years}.
+Requiring EHR records, srWGS ancestry principal components (\texttt{ancestry\_\allowbreak preds.tsv}), passing release sample QC (\texttt{flagged\_\allowbreak samples.tsv}), and case-preferential kinship pruning (\texttt{samples\_\allowbreak relatedness.tsv}; $O((V+E)\log V)$ priority-queue pruning across 55,907 related pairs ensuring no relatives span cross-validation folds) yielded the Part I analytic cohort of $N_{\text{case}} = 555$ cases (485 EUR, 45 AMR, and 25 Other/Unknown combined for small-cell compliance; $>90\%$ female at birth) and $N_{\text{control}} = 484{,}549$ eligible controls without EDS, monogenic connective-tissue disorders, or hypermobility spectrum disorder (HSD) diagnoses ($N_{\text{total}} = 485{,}104$; natural prevalence 0.1144\%). A secondary 1:20 matched manifest ($N_{\text{case}} = 555$, $N_{\text{control}} = 11{,}100$, $N_{\text{total}} = 11{,}655$) paired each case with 20 controls exact on predicted genetic ancestry and sex at birth and nearest on standardized Euclidean distance across \texttt{PC1}--\texttt{PC10} and \texttt{age\_years}.
 
 For SV discovery, further removing chronic-pain/hypermobility mimics from controls yielded 463,296 refined clean controls (Study A). For Study B, we enforced symmetric exclusions for Marfan (\texttt{Q87.4\%}), classical/vascular EDS (\texttt{Q79.61}/\texttt{Q79.63}), osteogenesis imperfecta (\texttt{Q78.0\%}), Stickler/chondrodysplasias (\texttt{Q78.8}/\texttt{Q78.9}), chromosomal anomalies (\texttt{Q90}--\texttt{Q99}), and cryptic relatives across both cases ($<20$ additional exclusions) and controls ($687$ excluded), while recovering historical pre-2018 hEDS patients carrying both \texttt{Q79.60} and $\ge 2$ \texttt{Q79.62} codes, yielding \textbf{547 pure hEDS cases} (73 in \texttt{AoU\_srWGS\_SV.v9}; 474 uncalled; 0 related pairs), \textbf{462,609 pure clean controls}, and \textbf{10,940 batch-balanced 1:20 controls} matched on sequencing center (\texttt{site\_id}: \texttt{bcm}, \texttt{bi}, \texttt{uw}), ancestry, sex, age, and \texttt{PC1}--\texttt{PC5} (0 fallback strata).
 
 \subsection{Pre-SV ML benchmark, Mendelian audit, and embeddings}
-Autosomal genomic matrices were extracted from CDRv9 PLINK 2 shards \citep{Chang2015} for ACAF common variants (Stage 1; 1.48\,TiB) and Exome sequencing (Stages 2--3; 130.71\,GiB) joined to a canonical/MANE-deduplicated coding transcript table from \texttt{v9\_vat\_bigquery} (18,938,878 annotated coding/splice/LoF/SpliceAI/REVEL variant rows) \citep{Ioannidis2016,Jaganathan2019}. Sex chromosomes X and Y were excluded across Stages 1--3 to prevent re-learning the $>90\%$ female diagnostic skew. Four representation stages were evaluated on identical 5-fold stratified outer CV splits (\texttt{min\_fold\_n\_pos = 111}, \texttt{min\_fold\_n\_total = 97,020}):
-\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+Autosomal genomic matrices were extracted from CDRv9 PLINK 2 shards \citep{Chang2015} for ACAF common variants (Stage 1; 1.48\,TiB) and Exome sequencing (Stages 2--3; 130.71\,GiB) joined to a canonical/MANE-deduplicated coding transcript table from \texttt{v9\_vat\_\allowbreak bigquery} (18,938,878 annotated coding/splice/LoF/SpliceAI/REVEL variant rows) \citep{Ioannidis2016,Jaganathan2019}. Sex chromosomes X and Y were excluded across Stages 1--3 to prevent re-learning the $>90\%$ female diagnostic skew. Four representation stages were evaluated on identical 5-fold stratified outer CV splits (\texttt{min\_fold\_n\_pos = 111}, \texttt{min\_fold\_n\_total = 97,020}):
+\begin{itemize}
 \item \textbf{Stage 0 (Demographics and ancestry PCs):} Age (\texttt{age\_years}), sex at birth (\texttt{sex\_at\_birth}), and \texttt{PC1}--\texttt{PC16} (sweeping 5, 10, or 16 PCs).
 \item \textbf{Stage 1 (Common ACAF):} Autosomal biallelic variants ranked by training-fold Cochran--Armitage trend $z$-scores (\texttt{top 15,000}/fold), LD-pruned on a deterministic 5,000-control panel ($r^2 \in \{0.1, 0.2\}$; 5,506 and 5,524 union candidates), encoded as \texttt{0/1/2} or \texttt{0/1}.
 \item \textbf{Stage 2 (Exome coding rollups):} Fold-masked (\texttt{outer\_fold != f}) top 4,016 autosomal genes aggregated across \texttt{all\_coding} or \texttt{nonsynonymous\_plus\_lof} scopes via \texttt{dosage\_sum} or \texttt{binary\_carrier} (\texttt{raw} or \texttt{log1p}).
@@ -108,11 +78,11 @@ Intersecting our 1:20 matched cohort ($N = 11{,}655$) with the 96,405-participan
 
 For the top 25 biallelic hits plus \texttt{TPSAB1} (and overlapping \texttt{chr16:1.242\,Mb} mCNV), we extracted genotypes and quality fields across the full \textbf{81,249-participant natural-prevalence SV overlap} (75 cases vs.\ 81,174 clean controls), auditing GATK-SV algorithms, evidence channels (\texttt{BAF, PE, RD, SR}), control Hardy--Weinberg equilibrium (HWE), differential missingness, genotype quality (GQ), cryptic relatedness (0 related case-carrier pairs), and \texttt{chr16p13.3} linkage ($r^2$). Across all 81,249 participants, we tested carriers independently of hEDS status for enrichment in five EHR comorbidity domains (MCAS/anaphylaxis, broad mast-cell/allergic, autonomic/POTS, GI dysmotility/IBS, musculoskeletal/hypermobility) via age/sex/PC1--5 logistic regression and maximum clinical serum tryptase via two-sided Mann--Whitney U test.
 
-To test the 480 hEDS cases outside \texttt{AoU\_srWGS\_SV.v9}, we streamed 18-window BED read-depth ratios (\texttt{samtools bedcov}) and breakpoint split-read/soft-clip fractions (\texttt{samtools view}, \texttt{required\_fields=511}) \citep{Danecek2021} directly from GCS CRAMs across 1,694 participants: a 254-sample calibration set (75 SV-called cases, matched carriers, and 100 controls) and an independent replication set of all 480 unseen cases vs.\ 960 matched controls. Finally, we linked \texttt{TRIM52} (351\,bp DUP) in both the 80,184-sample discovery cohort and a second independent 960-control CRAM draw ($N = 1{,}440$) to \texttt{genomics\_metrics.tsv}, fitting nested models M0 (age, sex, PC1--5), M1 (+ sequencing center), M2 (+ 7 numeric WGS QC metrics), and M3 (+ collection year/batch; up to 41 covariates).
+To test the 480 hEDS cases outside \texttt{AoU\_srWGS\_SV.v9}, we streamed 18-window BED read-depth ratios (\texttt{samtools bedcov}) and breakpoint split-read/soft-clip fractions (\texttt{samtools view}, \texttt{required\_\allowbreak fields=511}) \citep{Danecek2021} directly from GCS CRAMs across 1,694 participants: a 254-sample calibration set (75 SV-called cases, matched carriers, and 100 controls) and an independent replication set of all 480 unseen cases vs.\ 960 matched controls. Finally, we linked \texttt{TRIM52} (351\,bp DUP) in both the 80,184-sample discovery cohort and a second independent 960-control CRAM draw ($N = 1{,}440$) to \texttt{genomics\_metrics.tsv}, fitting nested models M0 (age, sex, PC1--5), M1 (+ sequencing center), M2 (+ 7 numeric WGS QC metrics), and M3 (+ collection year/batch; up to 41 covariates).
 
 \subsection{Study B: Case-first de novo SV/CNV/VNTR discovery and dark-genome \texttt{Parascopy}}
 To achieve unbiased discovery across all 547 pure cases (including \texttt{chrX}) without calling controls de novo, we engineered a five-phase Google Cloud Batch (\texttt{dsub}) pipeline (\texttt{sv/run\_pipeline.py}) executed in two iterations (v1 and v2):
-\begin{enumerate}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\begin{enumerate}[1.]
 \item \textbf{Phase 2A--2B (Case-only de novo calling):} After a 5-sample pilot benchmarking \texttt{Manta 1.6.0} \citep{Chen2016Manta} (98.0\,min/genome, $\sim$8,095 \texttt{PASS} SVs) and \texttt{CNVpytor 1.3.2} \citep{Suvakov2021} (34.7\,min/genome, $\sim$2,314 1\,kb CNVs), v1 ran \texttt{Manta}+\texttt{CNVpytor} across the 474 uncalled pure case CRAMs (471 \texttt{Manta} VCFs = 3,813,137 \texttt{PASS} calls; 473 \texttt{CNVpytor} tables = 180,265 calls). In v2, we added native-CRAM \texttt{Dysgu 1.10.0} ($\text{PROB} \ge 0.35$; \citealp{Cleal2022}) to close the 50--1,000\,bp \texttt{DUP}/\texttt{DEL} blind spot, merging 473 \texttt{Manta}, 474 \texttt{CNVpytor}, and 464 \texttt{Dysgu} case callsets.
 \item \textbf{Phase 3 (Unbiased $n \ge 3$ consensus map + VNTRs):} Clustering recurrent case calls ($\pm 500$\,bp or $\ge 50\%$ reciprocal overlap, zero gene filtering, excluding singletons/doubletons) yielded \textbf{45,342 SVs} in v1 (1,844 on \texttt{chrX}; 7,076 read-depth \texttt{ratio} CNVs $\ge 1$\,kb; 38,266 breakpoint \texttt{sr} SVs) and \textbf{87,416 consensus loci} (97,349 scored features; 3,763 on \texttt{chrX}) in v2, including dual \texttt{sr}+\texttt{ratio} features for 200--999\,bp \texttt{DEL}/\texttt{DUP}s and \textbf{4,144 polymorphic GRCh38 VNTR loci} (expanded from 734 coding VNTRs \citep{Mukamel2021} to promoter, UTR, and eVNTRs).
 \item \textbf{Phase 4 (Apples-to-apples 1:5 CRAM genotyping):} Both cases and 1:5 batch-balanced matched controls were scored identically via parallel \texttt{samtools view -M -L} sweeps. Version 1 scored 3,150 participants (526 cases vs.\ 2,624 controls; 35,959 tested SVs; fixed \texttt{ratio} cutoffs 0.72/1.28). Version 2 introduced adaptive control-MAD \texttt{ratio} thresholds, sex-stratified \texttt{XX}/\texttt{XY} \texttt{chrX} calling, continuous VNTR $z$-score regression, and parametric bootstrap Winner's Curse shrinkage ($\text{BR}_{\text{ss}}$; \citealp{Forde2023}), testing 77,159 SV/VNTR features across a 1:5 matched subset ($N \approx 3{,}280$).
@@ -157,7 +127,7 @@ S3 (Rare burden) & \texttt{compact} & MLP & 0.0074 [0.0046, 0.0102] & 0.8597 & $
 S3 (\texttt{standalone}) & \texttt{coarse} & XGB & 0.0013 [0.0012, 0.0014] & 0.5087 & $-0.0044$ & 0.5055 \\
 \midrule
 S0 Perm.\ null & \texttt{coarse} & LR & 0.0011 [0.0007, 0.0014] & 0.4504 & --- & 0.4905 \\
-\bottomrule
+\botrule
 \end{tabular}%
 }
 \end{table}
@@ -193,11 +163,12 @@ Locus (GRCh38) & Type (Size) & GATK-SV Flags / HWE $P$ & $\text{OR}_{\text{81k}}
 \texttt{NUDT12} (\texttt{5q21}) & DEL (26.5\,kb) & \texttt{depth,manta,wham} ($0.214$) & 6.48 ($2.7\times 10^{-4}$) & 1.000 & $<20$ & $<20$ & 2.32 & 0.133 & Genuine SV; rare/underpowered \\
 \texttt{CACNA1H} (\texttt{16p13.3}) & DEL (98\,bp) & \texttt{HIGH\_SR\_BG} ($0.266$) & 9.97 ($1.4\times 10^{-5}$) & 1.000 & $<20$ & $<20$ & 1.08 & 0.880 & Ruled out (winner's curse) \\
 \texttt{BRD1} (\texttt{22q13}) & DEL (5.8\,kb) & \texttt{manta} / Clean ($0.321$) & 7.37 ($2.3\times 10^{-5}$) & 0.973 & $<20$ & 26 (2.71\%) & 0.84 & 0.622 & Ruled out (winner's curse) \\
-\bottomrule
+\botrule
 \end{tabular}%
 }
-\vspace{1pt}
-\parbox{\textwidth}{\scriptsize \textsuperscript{*}In a second independent 960-control draw ($N = 1{,}440$) linked to \texttt{genomics\_metrics.tsv}, \texttt{TRIM52} moved from M0 $\text{OR} = 1.384$ ($p = 0.153$) to 41-covariate M3 $\text{OR} = 1.472$ ($p = 0.099$; EUR $\text{OR} = 1.240$, $p = 0.400$), confirming sequencing-metadata robustness but modest unselected effect size.}
+\begin{tablenotes}
+\item[$^{\ast}$]In a second independent 960-control draw ($N = 1{,}440$) linked to \texttt{genomics\_metrics.tsv}, \texttt{TRIM52} moved from M0 $\text{OR} = 1.384$ ($p = 0.153$) to 41-covariate M3 $\text{OR} = 1.472$ ($p = 0.099$; EUR $\text{OR} = 1.240$, $p = 0.400$), confirming sequencing-metadata robustness but modest unselected effect size.
+\end{tablenotes}
 \end{table*}
 
 Orthogonal validation across all 81,249 SV participants (independent of hEDS diagnosis; Figure~\ref{fig:tpsab1}) confirmed that only \texttt{TPSAB1/TPSB2/TPSD1} (45.6\,kb DUP underlying H$\alpha$T; $n = 500$ carriers; $r^2 = 0.0000$ with \texttt{CACNA1H}) drove mast-cell biology: carriers exhibited elevated MCAS/anaphylaxis ($\text{OR} = 2.50$, $p_{\text{adj}} = 4.56 \times 10^{-3}$) and elevated clinical serum tryptase (Mann--Whitney $p = 9.59 \times 10^{-3}$), whereas \texttt{TRIM52} ($n = 1{,}415$ carriers) was null across all five comorbidity domains and serum tryptase ($p = 0.976$).
@@ -226,7 +197,7 @@ Phase 4 v1 screened 35,959 SVs across 3,150 CRAMs ($\lambda_{\text{GC}} = 1.0728
 
 \subsubsection{Study B v2 (\texttt{Manta+CNVpytor+Dysgu+VNTR}, 430,470 CRAMs)}
 Adding \texttt{Dysgu} and 4,144 VNTRs expanded the consensus map to 87,416 loci (97,349 features: 42,164 \texttt{DEL}, 7,099 \texttt{DUP}, 36,940 \texttt{INS}, 452 \texttt{INV}, 6,550 \texttt{BND}, 4,144 \texttt{VNTR}; 3,763 on \texttt{chrX}). Phase 4 v2 tested 77,159 features in the 1:5 matched subset, led by a 56\,bp \texttt{HLA-F-AS1} DEL ($\text{OR}_{\text{adj}} = 3.61$, $\text{BR}_{\text{ss}} = 1.86$, $p = 7.91 \times 10^{-8}$, $\text{FDR}\ q = 0.0061$). Extrapolating the top 40 unique-locus targets across up to \textbf{430,470 CRAMs} (523 pure cases vs.\ 429,947 pure clean controls) with truncated-binomial ascertainment tests (\texttt{p\_asc\_adj}) and independent \textbf{70-case held-out replication} cleanly separated robust multi-center hits from ascertainment-biased loci (Table~\ref{tab:studyB}; Figure~\ref{fig:studyB}):
-\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\begin{itemize}
 \item \textbf{Replicated across 430k M3, all 3 centers, and held-out 70 cases ($p_{\text{heldout}} < 0.05$):} A 440\,bp \texttt{Dysgu} DUP (\texttt{chr18:51,708,266}, 490\,kb from \texttt{MEX3C}) achieved $\text{OR}_{\text{M3}} = 3.439$ ($p = 3.57 \times 10^{-7}$, $p_{\text{asc}} = 2.66 \times 10^{-5}$, held-out $\text{OR} = 4.999$, $p = 1.93 \times 10^{-3}$; centers 5.58/2.06/3.81). A 71\,bp DEL 828\,bp from \texttt{OR6B3} (\texttt{chr2:240,043,672}; also v1 top-7) reached $\text{OR}_{\text{M3}} = 4.830$ ($p = 3.81 \times 10^{-6}$, held-out $\text{OR} = 9.310$, $p = 2.09 \times 10^{-3}$; centers 6.78/5.10/5.04). Intronic \texttt{CEP89} 136\,bp INS (\texttt{chr19:32,954,828}; 42.6\% cases vs.\ 26.8\% controls) replicated strongly ($\text{OR}_{\text{M3}} = 1.418$, $p = 1.03 \times 10^{-4}$, $p_{\text{asc}} = 4.32 \times 10^{-15}$, held-out $\text{OR} = 2.199$, $p = 1.26 \times 10^{-3}$; centers 2.15/2.07/1.57). An intronic \texttt{STS} 252\,bp \texttt{chrX} DEL (\texttt{chrX:7,602,555}; sex-stratified) and \texttt{HLA-DQA2}-proximal 368\,bp INS also replicated in held-out cases ($p_{\text{heldout}} = 0.030$ and $0.032$), alongside a protective \texttt{LZTS1}-proximal 315\,bp INS/1\,bp BND ($\text{OR}_{\text{M3}} = 0.511$, $p = 3.80 \times 10^{-4}$, held-out $\text{OR} = 0.240$, $p = 0.047$; centers 0.36/0.34/0.29).
 \item \textbf{Strong M3 + directional held-out, underpowered at $N = 70$:} Intronic \texttt{SGCZ} 339\,bp INS ($\text{OR}_{\text{M3}} = 4.961$, $p = 9.22 \times 10^{-7}$, held-out $\text{OR} = 3.762$, $p = 0.201$), \texttt{ZNF391}-proximal 68\,bp INS ($\text{OR}_{\text{M3}} = 4.441$, $p = 4.02 \times 10^{-6}$, held-out $\text{OR} = 3.455$), \texttt{chr2p16.3} 74\,bp DEL ($\text{OR}_{\text{M3}} = 2.650$, $p = 1.53 \times 10^{-5}$, held-out $\text{OR} = 2.444$), and \texttt{SEC23A}-proximal 65\,bp DEL ($\text{OR}_{\text{M3}} = 1.654$, $p = 2.64 \times 10^{-3}$, held-out $\text{OR} = 1.603$).
 \item \textbf{Ascertainment-attenuated / failed held-out hits:} Despite strong Phase 4/full-cohort M3 associations, \texttt{HLA-F-AS1} 56\,bp DEL ($\text{OR}_{\text{M3}} = 2.811$, held-out $\text{OR} = 0.641$, $p = 0.659$), intronic \texttt{COL19A1} 292\,bp INS (held-out $\text{OR} = 0.009$, $p = 0.724$), and \texttt{ATP8B1} 64\,bp INS (held-out $\text{OR} = 0.050$, $p = 0.850$) failed to carry excess in the 70 unseen cases, demonstrating the necessity of held-out validation against case-only discovery bias. Under v2's expanded 77k-feature screen and adaptive thresholding, v1's \texttt{CTNND2} locus did not enter the top-40 Phase 5 cutoff.
@@ -256,7 +227,7 @@ SV ID / Nearest Coding Gene (Dist.) & Locus (GRCh38) & Type (Size) & Case / Ctrl
 \textbf{\texttt{HEDS\_SV\_75339} / \texttt{LZTS1} (321\,kb)} & \texttt{chr8:20,624,971} & INS (315\,bp) & 5.74 / 15.12 & \textbf{0.51} & \textbf{$3.80\times 10^{-4}$} & 1.000 & \textbf{0.24 (0.047)} & $2.73\times 10^{-4}$ & 0.36 / 0.34 / 0.29 \\
 \textbf{\texttt{HEDS\_SV\_80763} / \texttt{STS} (0\,kb)} & \texttt{chrX:7,602,555} & DEL (252\,bp) & 4.59 / 4.02 & \textbf{2.14} & \textbf{$4.37\times 10^{-4}$} & 0.284 & \textbf{2.85 (0.030)} & $6.81\times 10^{-4}$ & 0.90 / 1.14 / 1.75 \\
 \texttt{HEDS\_SV\_20343} / \texttt{SEC23A} (43\,kb) & \texttt{chr14:38,989,033} & DEL (65\,bp) & 7.46 / 3.65 & 1.65 & $2.64\times 10^{-3}$ & $2.86\times 10^{-5}$ & 1.60 (0.310) & $1.63\times 10^{-3}$ & 2.29 / 2.39 / 0.45 \\
-\bottomrule
+\botrule
 \end{tabular}%
 }
 \end{table*}
@@ -290,7 +261,7 @@ Locus & Ref & Gain Case / Ctrl (\%) & $\text{OR}_{\text{gain}}$ & $P_{\text{gain
 \texttt{FCGR3A} & 4 & 12.80 / 16.64 & 0.725 & 0.0206 & 0.867 & 0.103 & 0.75 / 0.73 / 0.71 \\
 \texttt{CFH} & 4 & $<20$ / $<20$ & 3.195 & 0.0432 & 1.138 & 0.130 & 4.90 / 1.92 / 25.88 \\
 \texttt{TPSB2} & 4 & 4.85 / 5.24 & 0.928 & 0.7340 & 1.106 & 0.502 & 1.22 / 0.72 / 1.17 \\
-\bottomrule
+\botrule
 \end{tabular}%
 }
 \end{table}
@@ -306,7 +277,7 @@ Locus & Ref & Gain Case / Ctrl (\%) & $\text{OR}_{\text{gain}}$ & $P_{\text{gain
 
 \subsection{Biological conclusions: causal, modifier, protective, and ruled-out genes}
 Integrating our SNV/indel, SV/CNV, VNTR, and \texttt{Parascopy} screens across 485,104 \emph{All of Us} genomes yields a clear four-tier synthesis for readers seeking the molecular basis of hEDS:
-\begin{enumerate}[leftmargin=1.2em,itemsep=1.5pt,topsep=2pt]
+\begin{enumerate}[1.]
 \item \textbf{No universal causal gene or SNV/indel test exists at current biobank scale:} Common SNPs, exome coding rollups, rare deleterious burdens across 18,307 genes, 44 canonical Mendelian EDS/CTD genes ($\text{OR} = 1.098$, $p = 0.539$), chromosomal aneuploidies, and unsupervised variant manifolds all failed to separate cases from matched controls, ruling out a homogeneous monogenic collagen/ECM SNV signature across EHR-ascertained hEDS.
 \item \textbf{\texttt{TPSAB1}/\texttt{TPSB2}/\texttt{TPSD1} is the sole clinically validated subgroup modifier:} The 45.6\,kb H$\alpha$T duplication \citep{Lyons2016} orthogonally validated across 81,249 participants for MCAS/anaphylaxis ($\text{OR} = 2.50$, $p = 4.56 \times 10^{-3}$) and elevated serum tryptase ($p = 9.59 \times 10^{-3}$), yet showed only a modest $\sim$1.25$\times$ unselected excess in 480 unseen case CRAMs (5.21\% vs.\ 4.17\%) and null \texttt{Parascopy} \texttt{TPSB2} gain ($\text{OR} = 0.93$). \texttt{TPSAB1} therefore defines a genuine mast-cell/tryptase-elevated endophenotype rather than a universal hEDS cause.
 \item \textbf{Top structural risk and protective candidates await breakpoint verification:} Among loci surviving 41-covariate \texttt{M3} batch adjustment in 430,470 CRAMs, three-center concordance, and independent 70-case held-out replication ($p_{\text{heldout}} < 0.05$), \textbf{risk candidates} comprise \texttt{MEX3C}-proximal 440\,bp DUP ($\text{OR}_{\text{M3}} = 3.44$), \texttt{OR6B3}-proximal 71\,bp DEL ($\text{OR}_{\text{M3}} = 4.83$), intronic \texttt{CEP89} 136\,bp INS ($\text{OR}_{\text{M3}} = 1.42$), intronic \texttt{STS} 252\,bp \texttt{chrX} DEL ($\text{OR}_{\text{M3}} = 2.14$), and \texttt{HLA-DQA2}-proximal 368\,bp INS ($\text{OR}_{\text{M3}} = 1.31$), alongside directional/v1 leads \texttt{SGCZ} ($\text{OR}_{\text{M3}} = 4.96$), \texttt{SEC23A}-proximal DEL (COPII procollagen export; \citealp{Boyadjiev2006}), \texttt{CTNND2}, and nominal \texttt{Parascopy} \texttt{C4A}/\texttt{RCCX\_TNXB} gains ($\text{OR} = 1.36$--$1.37$, $\text{FDR}\ q = 0.092$). Conversely, the strongest \textbf{protective candidate} depleted in hEDS cases is \texttt{LZTS1}-proximal 315\,bp INS/1\,bp BND ($\text{OR}_{\text{M3}} = 0.51$, held-out $\text{OR} = 0.24$, $p = 0.047$; centers 0.36/0.34/0.29), accompanied by nominal \texttt{FCGR2A}/\texttt{FCGR3A} protective copy-number trends ($\text{OR} = 0.71$--$0.73$). Because nearly all Study B survivors are short (58--440\,bp) breakpoint-read or short-read-depth SVs, none should be claimed as causal before read-pileup/long-read sequence validation and external replication.
@@ -315,7 +286,7 @@ Integrating our SNV/indel, SV/CNV, VNTR, and \texttt{Parascopy} screens across 4
 
 \subsection{Five informatics pitfalls demonstrated empirically}
 Our end-to-end audit exposes five recurring failure modes that can derail computational genetics studies of hEDS and similar rare phenotypes:
-\begin{itemize}[leftmargin=1.2em,itemsep=1.5pt,topsep=2pt]
+\begin{itemize}
 \item \textbf{Demographic and population-structure mirages:} Failing to match controls on ancestry, sex, and age creates illusionary global ROC-AUCs ($\sim$0.87 in Stage 0; 0.61--0.63 in standalone Stage 1--2) that evaporate to chance (0.5030 and $\sim$0.50) in 1:20 matched or \texttt{EUR}-restricted evaluations.
 \item \textbf{Inner-CV screening leakage and feature dilution:} Ranking SNPs once on outer training folds inflated inner-CV PR-AUC to $\sim$0.60 while outer tests collapsed to $<0.01$; conversely, shrinking genomic blocks to \texttt{compact} (10--100 features) reduced variance across linear and neural models, while tree ensembles resisted covariate dilution better than MLPs when high-dimensional genetic blocks were concatenated onto baseline demographic covariates.
 \item \textbf{Incomplete SV releases, caller blind spots, and \texttt{chrX} ploidy:} Relying solely on pre-called GATK-SV misses $\sim$80\% of cases and under-calls tandem duplications ($>10\times$ at \texttt{TPSAB1}); omitting \texttt{Dysgu} misses $<1$\,kb duplications; and unstratified \texttt{chrX} depth calling reverses effect direction across female-predominant cases.
@@ -339,7 +310,7 @@ Inner-CV screening leakage \& high-dim.\ noise & Stage 1 \texttt{coarse} inner P
 Pre-called SV coverage \& caller blind spots & \texttt{AoU\_srWGS\_SV.v9} covered 75/555 cases and under-called \texttt{TPSAB1} $>10\times$; \texttt{Manta+CNVpytor} missed $<1$\,kb DUPs & Run case-first multi-caller discovery (\texttt{Manta}+\texttt{CNVpytor}+\texttt{Dysgu}, $\sim$\$100--\$150 cloud compute) + identical CRAM genotyping in cases/controls + adaptive/sex-stratified \texttt{chrX} calling \\
 Case-only ascertainment & \texttt{HLA-F-AS1}, \texttt{COL19A1}, \texttt{ATP8B1} passed 430k M3 ($p \le 4.9\times 10^{-5}$) but failed 70-case held-out ($\text{OR} \le 0.64$) & Reserve $\ge 10$--$15\%$ unseen cases outside de novo calling; report truncated-binomial \texttt{p\_asc}, 41-covariate \texttt{M3} batch adjustment, and three-center concordance \\
 Phenotype heterogeneity \& dark-genome gaps & \texttt{TPSAB1} OR $=2.50$ in MCAS+ vs.\ $1.25$ unselected; \texttt{RCCX\_TNXB} \texttt{psCN} missingness $1.0$ in short reads & Stratify by MCAS/tryptase/POTS endophenotypes; verify short SV breakpoints in PacBio HiFi \texttt{lrWGS}; run \texttt{MAGMA}/GSEA on archived 77k sumstats; replicate in UKB, BioVU, and HEDGE \\
-\bottomrule
+\botrule
 \end{tabular}%
 }
 \end{table*}
@@ -347,19 +318,19 @@ Phenotype heterogeneity \& dark-genome gaps & \texttt{TPSAB1} OR $=2.50$ in MCAS
 \subsection{Actionable roadmap for computational hEDS researchers}
 For groups applying informatics to discover the genetic architecture of hEDS (summarized in Table~\ref{tab:playbook}), four high-yield paths follow directly from our findings. First, \textbf{shift from broad ICD-code classifiers to endophenotype-aware association}: stratifying \texttt{Q79.62} cohorts by clinical sub-phenotypes (MCAS/tryptase, POTS/dysautonomia, GI dysmotility, or strict 2017 Beighton/systemic criteria) will boost signal-to-noise far more than adding features at $N \approx 500$. Second, \textbf{aggregate sparse variation at pathway and network resolution}: rather than searching $>10^8$ pairwise gene interactions blindly, future ML models should compress rare variants and SVs into 50--200 matrisome, procollagen-trafficking (\texttt{SEC23A}), cadherin/cell-adhesion (\texttt{CTNND2}), and complement/mast-cell (\texttt{TPSAB1}, \texttt{C4A}) pathway features, and run \texttt{MAGMA}/GSEA immediately on archived genome-wide SV summary tables without re-streaming CRAMs. Third, \textbf{deploy long-read sequencing (\texttt{lrWGS}) and CRAM pileup verification} on replicated short SV candidates (\texttt{MEX3C}-proximal, \texttt{OR6B3}-proximal, \texttt{CEP89}, \texttt{STS}, \texttt{LZTS1}-proximal) and unresolved segmental duplications (\texttt{RCCX}/\texttt{TNXB}). Fourth, \textbf{port the Phase 3 consensus signature map} (\texttt{sv/run\_pipeline.py}) directly to UK Biobank, BioVU, and the HEDGE consortium so well-powered multi-biobank meta-analyses can definitively test these structural candidates.
 
-\section*{Acknowledgements}
+\section{Acknowledgments}
 We gratefully acknowledge \emph{All of Us} participants for their contributions, without whom this research would not have been possible, and thank the National Institutes of Health's \emph{All of Us} Research Program for making available the genomic and clinical data examined in this study.
 
-\section*{Funding}
+\section{Funding}
 [Funding statement placeholder.]
 
-\section*{Conflict of interest}
+\section{Conflicts of interest}
 None declared.
 
-\section*{Data availability}
+\section{Data availability}
 Individual-level data from the \emph{All of Us} Research Program Controlled Tier Dataset v9 are accessible to authorized researchers through the \emph{All of Us} Researcher Workbench (\url{https://workbench.researchallofus.org}). All pipeline code and policy-compliant aggregate summary tables and figures are available at \url{https://github.com/HMKing2006/hEDSpace}.
 
-\bibliographystyle{plainnat}
+\bibliographystyle{oup-abbrvnat}
 \bibliography{references}
 
 \end{document}
