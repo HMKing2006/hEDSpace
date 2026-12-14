@@ -50,10 +50,10 @@ def make_fig1() -> None:
 
     # Panel A entries (ordered top-to-bottom visually, so reversed for barh/errorbar)
     entries_a = [
-        ("Stage 0.5 (with EHR) · LR", row("0.5", "demographics_pcs_plus_ehr", "logistic_regression", "coarse"), "#D55E00"),
-        ("Stage 0.5 (with EHR) · MLP", row("0.5", "demographics_pcs_plus_ehr", "mlp", "coarse"), "#E69F00"),
-        ("Stage 0 (no EHR) · LR", row("0", "demographics_pcs_no_ehr", "logistic_regression", "coarse"), "#1B4F72"),
-        ("Stage 0 (no EHR) · MLP", row("0", "demographics_pcs_no_ehr", "mlp", "coarse"), "#2E86C1"),
+        ("Stage 0 (Demo + PCs) · LR", row("0", "demographics_pcs_no_ehr", "logistic_regression", "coarse"), "#1B4F72"),
+        ("Stage 0 (Demo + PCs) · MLP", row("0", "demographics_pcs_no_ehr", "mlp", "coarse"), "#2E86C1"),
+        ("Stage 0 (Demo + PCs) · RF", row("0", "demographics_pcs_no_ehr", "random_forest", "coarse"), "#5DADE2"),
+        ("Stage 0 (Demo + PCs) · XGB", row("0", "demographics_pcs_no_ehr", "xgboost", "coarse"), "#85C1E9"),
         ("Stage 1 + S0 (coarse) · LR", row("1", "plus_stage0_no_ehr", "logistic_regression", "coarse"), "#7F8C8D"),
         ("Stage 1 + S0 (compact) · LR", row("1", "plus_stage0_no_ehr", "logistic_regression", "compact"), "#117864"),
         ("Stage 2 + S0 (coarse) · MLP", row("2", "plus_stage0_no_ehr", "mlp", "coarse"), "#7F8C8D"),
@@ -78,27 +78,19 @@ def make_fig1() -> None:
         ax1.text(hi * 1.07, y, f"{mean:.4f}", va="center", ha="left", fontsize=7.2, color="#222222")
 
     ax1.axvline(555 / 485104, color="#666666", linestyle="--", linewidth=1.0, zorder=1)
-    ax1.text(555 / 485104 * 1.06, 0.25, "Chance (0.00114)", fontsize=7.0, color="#555555", va="bottom")
+    ax1.text(555 / 485104 * 1.05, 0.25, "Chance (0.00114)", fontsize=7.0, color="#555555", va="bottom")
     ax1.set_xscale("log")
-    ax1.set_xlim(0.0006, 0.14)
+    ax1.set_xlim(0.0006, 0.022)
     ax1.set_yticks(y_pos)
     ax1.set_yticklabels([e[0] for e in entries_a])
     ax1.set_xlabel("5-Fold Outer PR-AUC (Log Scale, 95% CI)")
     ax1.set_title("A. Pre-SV Staged Benchmark (N = 485,104)")
     ax1.grid(axis="x", linestyle=":", alpha=0.45)
 
-    # Annotate EHR confounding gap in open space below Stage 0.5 MLP
-    ax1.annotate(
-        ">6× lift from\nEHR utilization",
-        xy=(0.0475, y_pos[0] - 0.15), xytext=(0.047, y_pos[3] - 0.25),
-        arrowprops=dict(arrowstyle="->", color="#B03A2E", lw=1.1),
-        fontsize=7.3, fontweight="bold", color="#B03A2E", ha="center"
-    )
-
     # Panel B: Global vs 1:20 Matched ROC-AUC + Unsupervised Embedding Geometry
     entries_b = [
-        ("Stage 0.5 (with EHR) · LR", row("0.5", "demographics_pcs_plus_ehr", "logistic_regression", "coarse")),
-        ("Stage 0 (no EHR) · LR", row("0", "demographics_pcs_no_ehr", "logistic_regression", "coarse")),
+        ("Stage 0 (Demo + PCs) · LR", row("0", "demographics_pcs_no_ehr", "logistic_regression", "coarse")),
+        ("Stage 0 (Demo + PCs) · MLP", row("0", "demographics_pcs_no_ehr", "mlp", "coarse")),
         ("Stage 1 + S0 (compact) · LR", row("1", "plus_stage0_no_ehr", "logistic_regression", "compact")),
         ("Stage 2 + S0 (compact) · MLP", row("2", "plus_stage0_no_ehr", "mlp", "compact")),
         ("Stage 3 + S0 (compact) · MLP", row("3", "plus_stage0_no_ehr", "mlp", "compact")),
@@ -140,7 +132,7 @@ def make_fig1() -> None:
 
     ax2.axhline(len(emb_specs) - 0.5, color="#CCCCCC", linestyle="-", linewidth=0.8)
     ax2.axvline(0.50, color="#444444", linestyle="--", linewidth=1.0, zorder=1)
-    ax2.set_xlim(0.42, 1.03)
+    ax2.set_xlim(0.42, 0.96)
     ax2.set_yticks(yb)
     ax2.set_yticklabels(labels_b)
     ax2.set_xlabel("ROC-AUC (Chance = 0.50)")
