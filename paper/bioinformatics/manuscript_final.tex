@@ -1,0 +1,364 @@
+% Oxford University Press Bioinformatics Original Paper format
+% Official oup-authoring-template (Contemporary large two-column Overleaf style)
+\documentclass[unnumsec,namedate,webpdf,contemporary,large]{oup-authoring-template}
+ 
+\graphicspath{{figures/}}
+\raggedbottom % let columns end naturally instead of stretching the space around headings
+\newcommand{\societylogo}{}
+\newcommand{\gene}[1]{\textit{#1}}
+\newcommand{\ORm}{\ensuremath{\mathrm{OR}_{\mathrm{M3}}}}
+\newcommand{\pasc}{\ensuremath{p_{\mathrm{asc}}}}
+ 
+\begin{document}
+ 
+\journaltitle{Bioinformatics}
+\DOI{DOI added during production}
+\copyrightyear{2026}
+\pubyear{2026}
+\vol{XX}
+\issue{x}
+\access{Published: Date added during production}
+\appnotes{Original Paper}
+ 
+\firstpage{1}
+ 
+\subtitle{Genome analysis}
+ 
+\title[ML and structural-variant analysis of hEDS]{Machine Learning and Structural Variant Analysis of Hypermobile Ehlers--Danlos Syndrome Genomics}
+ 
+\author[1,$\ast$]{Hunter King}
+\author[2]{Ashrith Kollu}
+ 
+\address[1]{\orgdiv{Department of Electrical and Computer Engineering}, \orgname{Whiting School of Engineering, Johns Hopkins University}, \orgaddress{Baltimore, \postcode{21218}, \state{MD}, \country{USA}}}
+\address[2]{\orgdiv{Department of Biomedical Engineering}, \orgname{Whiting School of Engineering, Johns Hopkins University}, \orgaddress{Baltimore, \postcode{21218}, \state{MD}, \country{USA}}}
+ 
+\corresp[$\ast$]{Corresponding author. \href{mailto:hking16@jh.edu}{hking16@jh.edu}}
+ 
+%\received{Date}{0}{2026}
+%\revised{Date}{0}{2026}
+%\accepted{Date}{0}{2026}
+ 
+\abstract{
+\textbf{Motivation:} Hypermobile Ehlers--Danlos syndrome (hEDS) has no known molecular cause. Biobanks provide large cohorts, but two problems complicate genetic analysis of a diagnosis recorded in about 0.1\% of participants: classifiers can learn demographic and ancestry differences between diagnosed cases and controls, and standard short-read pipelines miss most structural variation. We examined both problems in the \emph{All of Us} Controlled Tier Dataset v9.\\
+\textbf{Results:} Among 485,104 unrelated participants (555 cases), a model using only age, sex and ancestry principal components reached a ROC-AUC of 0.867, which fell to 0.503 against matched controls. Common variants, gene-level coding scores, rare-variant burden and a 44-gene connective-tissue panel added no detectable predictive value. A 45.6\,kb \gene{TPSAB1} duplication was associated with mast-cell activation or anaphylaxis across 81,249 participants (OR 2.50), but its excess in hEDS did not replicate in 480 new cases (OR 1.25, $p = 0.39$). Of 40 structural-variant candidates from a case-first discovery pipeline, genotyped in up to 430,470 genomes, six had nominal support in 70 held-out cases, including variants near \gene{MEX3C}, \gene{OR6B3} and \gene{CEP89}. None passed correction for the 40 tests, and all require long-read confirmation.\\
+\textbf{Availability and implementation:} Analysis code, cloud workflows and aggregate result tables are available at \url{https://github.com/HMKing2006/hEDSpace}.\\
+\textbf{Contact:} \href{mailto:hking16@jh.edu}{hking16@jh.edu}\\
+\textbf{Supplementary information:} Aggregate tables and additional diagnostics are in the repository \texttt{results/} and \texttt{sv/results/} directories.}
+ 
+\keywords{hypermobile Ehlers--Danlos syndrome, structural variants, All of Us, biobank machine learning, copy-number variation, segmental duplications}
+ 
+\maketitle
+ 
+\section{Introduction}
+Hypermobile Ehlers--Danlos syndrome (hEDS) is the most common type of Ehlers--Danlos syndrome (EDS). The other 12 types are caused by variants in collagens, collagen-modifying enzymes or other extracellular-matrix proteins, but hEDS has no known genetic cause and is diagnosed on clinical criteria \citep{Malfait2017}. Biobanks that link electronic health records (EHR) to short-read whole-genome sequencing (srWGS), such as the \emph{All of Us} Research Program \citep{AllOfUs2019,AllOfUs2024}, make it possible to test several genetic models in the same participants: common-variant polygenic risk, rare coding variation, structural variants (SVs), copy-number variants (CNVs), variable-number tandem repeats (VNTRs) and variation within segmental duplications.
+ 
+Two problems arise when searching for genetic predictors of a diagnosis recorded in about 0.1\% of a biobank. The first is confounding. People diagnosed with hEDS are mostly female and of European ancestry, so a classifier can separate them from other participants using these differences alone. Such a model can reach a high area under the receiver operating characteristic curve (ROC-AUC) while precision--recall performance at natural prevalence stays close to baseline \citep{Saito2015}. Feature selection that uses validation labels inflates internal performance estimates further. The second problem is coverage. Analyses restricted to single-nucleotide variants (SNVs) and short indels omit SVs, VNTRs \citep{Mukamel2021} and duplicated regions where short reads map ambiguously and standard callers miss variation \citep{Collins2020,Prodanov2022}. Two such regions are relevant to hEDS. Extra copies of \gene{TPSAB1} encoding $\alpha$-tryptase cause hereditary alpha-tryptasemia (H$\alpha$T), an autosomal-dominant trait present in nearly 6\% of the general population \citep{Lyons2022}. H$\alpha$T raises basal serum tryptase and has been reported with mast-cell activation, anaphylaxis, dysautonomia and joint hypermobility \citep{Lyons2016}. The RCCX module contains \gene{TNXB}, and tenascin-X deficiency causes a recessive form of EDS \citep{Schalkwijk2001}.
+ 
+We addressed both problems in the \emph{All of Us} Controlled Tier Dataset v9 (CDR v9). Part I asks whether common variants, gene-level coding scores or rare-variant burden predict hEDS beyond age, sex and ancestry, using both natural-prevalence and matched controls; it also includes a Mendelian gene panel, an aneuploidy screen and unsupervised embeddings. Part II examines structural variation in two arms. Part IIa uses the pre-called \emph{All of Us} SV release, follows the strongest signals across 81,249 participants with EHR phenotypes, and genotypes six candidates in 480 cases outside the release. Part IIb calls SVs de novo in cases with three callers, adds 4,144 VNTRs and paralog-aware copy-number estimates at 18 duplicated loci, and genotypes the leading candidates in up to 430,470 genomes with a held-out set of cases. We report which genetic hypotheses the data do not support, which candidates merit follow-up, and which design choices most affected the false-positive rate.
+ 
+\section{Materials and methods}
+ 
+\subsection{Cohort construction}
+Cases were participants with the OMOP condition concept ``Hypermobile Ehlers--Danlos syndrome'' (concept 4148925; SNOMED CT 30652003; $n = 700$ before exclusions). We did not use the unspecified EDS codes (ICD-10-CM Q79.60 and Q79.69) for initial inclusion, because these can include classical or vascular EDS. We excluded 42 participants with a diagnosis of any of 14 other EDS types or heritable connective-tissue disorders (classical, vascular, arthrochalasia, dermatosparaxis, classical-like and brittle cornea EDS; Marfan, Loeys--Dietz and Stickler syndromes; osteogenesis imperfecta; pseudoxanthoma elasticum; hereditary cutis laxa; ICD-10-CM Q79.61 and Q79.63), leaving 658 candidate cases.
+ 
+We then required srWGS ancestry principal components (PCs) and a passing result in the release sample quality control, and removed related individuals. When choosing which member of a related pair to keep, cases were retained in preference to controls (55,907 related pairs), and no relatives remained to be split across cross-validation folds. The Part I cohort comprised 555 cases (485 of European, 45 of admixed American and 25 of other or unknown ancestry, the last groups combined to meet small-cell rules; more than 90\% female sex at birth) and 484,549 controls with no diagnosis of EDS, a heritable connective-tissue disorder or hypermobility spectrum disorder (HSD) ($N = 485{,}104$; prevalence 0.114\%). For the matched analysis, each case was paired with 20 controls matched exactly on predicted ancestry and sex at birth and by nearest standardized Euclidean distance on PCs 1--10 and age (11,100 controls; $N = 11{,}655$).
+ 
+For Part IIa, we also removed controls with diagnoses of chronic pain or hypermobility (463,296 remaining). For Part IIb, the same exclusions were applied to cases and controls: Marfan syndrome (Q87.4), classical and vascular EDS (Q79.61, Q79.63), osteogenesis imperfecta (Q78.0), Stickler syndrome and other chondrodysplasias (Q78.8, Q78.9), chromosomal anomalies (Q90--Q99) and cryptic relatives. These criteria removed fewer than 20 cases and 687 controls. We also included patients diagnosed before 2018 who carried Q79.60 together with at least two Q79.62 codes. The Part IIb cohort contained 547 cases (73 in the SV release and 474 not in it; no related pairs) and 462,609 controls. For the matched screen we drew 10,940 controls (1:20) matched on sequencing center (Baylor College of Medicine, Broad Institute or University of Washington), ancestry, sex, age and PCs 1--5. Every case was matched to 20 controls with the same sequencing center, ancestry and sex; no case required relaxing the center criterion.
+ 
+The Part IIb cohort is a subset of the Part I cohort, and the analyses reuse the same people in several roles (Fig.~\ref{fig:cohorts}). The 75 cases in the SV release (73 after the Part IIb exclusions) were the Part IIa discovery cases and later formed the Part IIb held-out set. The 480 cases outside the release (474 after exclusions) were the Part IIa replication cases and later the Part IIb discovery cases. Only the Part IIa replication used cases entirely separate from the discovery step it tested.
+ 
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_cohort_overlap.png}
+\caption{Overlap of cases across analyses. The 555 cases are split by whether they are in the \emph{All of Us} GATK-SV release (orange) or not (blue); strips show which groups enter each analysis. Part IIa replication cases were independent of Part IIa discovery. The Part IIb held-out cases were excluded from SV calling but not from the matched screen that ranked loci, and they share controls with the full-cohort analysis.}
+\label{fig:cohorts}
+\end{figure*}
+ 
+\subsection{Part I: prediction models, Mendelian panel and embeddings}
+Autosomal genotypes were taken from the CDR v9 PLINK 2 files \citep{Chang2015}: the common-variant (ACAF) set for Stage 1 and exome data for Stages 2 and 3. Exome variants were annotated from the \emph{All of Us} variant annotation table, keeping one canonical (MANE) transcript per gene, with consequence, REVEL and SpliceAI scores \citep{Ioannidis2016,Jaganathan2019}. The X and Y chromosomes were excluded so that models could not relearn the sex imbalance among cases. All stages used the same stratified five-fold outer cross-validation splits, with at least 111 cases per fold.
+\begin{itemize}
+\item \textbf{Stage 0:} age, sex at birth and 5, 10 or 16 ancestry PCs.
+\item \textbf{Stage 1:} autosomal biallelic common variants, ranked within each training fold by the Cochran--Armitage trend statistic (top 15,000), pruned for linkage disequilibrium at $r^2$ of 0.1 or 0.2 in a fixed panel of 5,000 controls (about 5,500 candidates), and coded additively or dominantly.
+\item \textbf{Stage 2:} gene-level sums or carrier indicators over all coding variants, or over nonsynonymous and loss-of-function variants only, for the 4,016 top-ranked genes in each training fold, untransformed or log-transformed.
+\item \textbf{Stage 3:} rare-variant burden in all 18,307 autosomal coding genes at maximum allele frequencies of 1\%, 0.1\% and 0.01\%, counting predicted loss-of-function (pLoF) variants alone or together with damaging missense variants (REVEL $\ge 0.7$ or SpliceAI $\ge 0.5$), with or without inverse-frequency weighting.
+\end{itemize}
+Genetic features from Stages 1--3 were evaluated alone and added to Stage 0, using a coarse grid (100--2,000 genetic features) and a compact grid (10, 25, 50 or 100 features). We compared penalized logistic regression (L1, L2 and elastic net), random forests (100 trees, minimum leaf size 20), XGBoost with histogram-based splitting \citep{Chen2016}, and multilayer perceptrons (MLPs; layer normalization, dropout 0.3, AdamW), with hyperparameters chosen by nested cross-validation. The primary metric was outer-fold precision--recall AUC (PR-AUC) with a 95\% confidence interval (CI). We also report ROC-AUC, Brier score, expected calibration error, results within participants of European ancestry (485 cases) and in matched controls, and label-permutation nulls. The 1,515 top-ranked features across models were checked for monogenic connective-tissue genes.
+ 
+We also compared rare-variant carrier frequency across 44 Mendelian EDS, connective-tissue and myopathy genes (Fisher's exact test), checked overlap with chromosomal aneuploidy calls, and built unsupervised embeddings (PCA, t-SNE and UMAP; 30 principal components per data type, concatenated to 60 or 90 when data types were combined) of Stage 1--3 variants, Part IIb SV genotypes and the two combined, with and without regressing out covariates. Case--control separation in each embedding was summarized by silhouette width, 15-nearest-neighbour and linear cross-validated ROC-AUC, and an energy-distance permutation test.
+ 
+\subsection{Part IIa: pre-called SVs, phenotype checks and CRAM replication}
+Of the 11,655 matched participants, 1,654 (75 cases and 1,579 controls; 67 and 1,400 of European ancestry) were in the 96,405-participant \emph{All of Us} GATK-SV release. We tested 40,675 autosomal biallelic SVs that passed filters (minor allele frequency $\ge 0.002$, minor allele count $\ge 10$) by logistic regression with Firth fallback in PLINK 2, and 563 multiallelic CNVs by logistic regression on copy number. Both analyses were adjusted for age, sex and PCs 1--5, with a sensitivity analysis restricted to European ancestry.
+ 
+For the 25 strongest biallelic SVs, the \gene{TPSAB1} duplication and an overlapping multiallelic CNV at chr16:1.24\,Mb, we extracted genotypes for all 81,249 eligible participants in the SV release (75 cases and 81,174 controls). We reviewed the callers and evidence types supporting each call (B-allele frequency, discordant pairs, read depth and split reads), Hardy--Weinberg equilibrium (HWE) in controls, differential missingness, genotype quality, relatedness among case carriers and linkage disequilibrium with nearby 16p13.3 variants. Separately from hEDS status, we tested carriers for diagnoses in five EHR domains (mast-cell activation syndrome [MCAS] or anaphylaxis; other mast-cell or allergic conditions; autonomic dysfunction including postural orthostatic tachycardia syndrome; gastrointestinal dysmotility or irritable bowel syndrome; musculoskeletal conditions or hypermobility) by logistic regression adjusted for age, sex and PCs 1--5, and compared maximum recorded serum tryptase by two-sided Mann--Whitney U test.
+ 
+Because 480 of the 555 cases were not in the SV release, we genotyped candidate SVs directly from CRAM files. For each locus we computed read-depth ratios over 18 windows with \texttt{samtools bedcov} and split-read and soft-clip fractions at the breakpoints with \texttt{samtools view} \citep{Danecek2021}. The genotyper was calibrated in 254 participants with GATK-SV genotypes (75 cases, matched carriers and 100 controls) and then applied to the 480 cases and 960 matched controls. For the 351\,bp \gene{TRIM52} duplication, we additionally fitted nested models in the 80,184-participant discovery set and in a second, independent draw of 960 controls: M0 (age, sex, PCs 1--5), M1 (M0 plus sequencing center), M2 (M1 plus seven WGS quality metrics) and M3 (M2 plus collection year and batch; up to 41 covariates). Model M3 was used again in Part IIb.
+ 
+\subsection{Part IIb: case-first SV, CNV and VNTR discovery}
+Part IIb called SVs in cases only and then genotyped every resulting locus in the same way in cases and controls. The pipeline ran on Google Cloud Batch through \texttt{dsub}, cost roughly US\$100--150 in cloud compute, and was run in two versions (v1 and v2).
+\begin{enumerate}[1.]
+\item \textbf{Calling in cases.} In a five-genome pilot, Manta 1.6.0 \citep{Chen2016Manta} took 98\,min per genome and reported about 8,100 SVs passing filters, and CNVpytor 1.3.2 \citep{Suvakov2021} took 35\,min per genome and reported about 2,300 CNVs at 1\,kb resolution. Version 1 ran both tools on the 474 cases not in the SV release (471 Manta call sets with 3,813,137 passing calls; 473 CNVpytor call sets with 180,265 calls). Version 2 added Dysgu 1.10.0 run directly on CRAMs (PROB $\ge 0.35$; \citealp{Cleal2022}) to detect 50--1,000\,bp deletions and duplications, and merged 473 Manta, 474 CNVpytor and 464 Dysgu call sets.
+\item \textbf{Consensus loci.} Calls were clustered across cases (breakpoints within 500\,bp or at least 50\% reciprocal overlap) and loci observed in at least three cases were kept, without filtering by gene. Version 1 produced 45,342 SVs (1,844 on chrX; 7,076 read-depth CNVs of at least 1\,kb and 38,266 breakpoint-defined SVs). Version 2 produced 87,416 loci and 97,349 features (3,763 on chrX), including both breakpoint and read-depth features for 200--999\,bp deletions and duplications. It also added 4,144 polymorphic GRCh38 VNTRs, extending the coding VNTR set of \citet{Mukamel2021} to promoter, untranslated-region and expression-associated VNTRs.
+\item \textbf{Matched genotyping.} Cases and 1:5 matched controls were genotyped with the same \texttt{samtools}-based procedure. Version 1 genotyped 35,959 SVs in 3,150 participants (526 cases, 2,624 controls) with fixed read-depth thresholds of 0.72 and 1.28. Version 2 set read-depth thresholds from the median absolute deviation in controls, used separate chrX thresholds for XX and XY genomes, modelled VNTRs as continuous $z$-scores, and applied parametric bootstrap shrinkage to correct for the winner's curse ($\mathrm{BR}_{\mathrm{ss}}$; \citealp{Forde2023}). It tested 77,159 SV and VNTR features in about 3,280 participants.
+\item \textbf{Full-cohort genotyping and held-out replication.} The leading candidates, one per locus, were genotyped across the full cohort: the top 20 v1 loci in 355,372 genomes (398 cases, 354,974 controls) and the top 40 v2 loci in 430,470 genomes (523 cases, 429,947 controls). Associations were tested with model M3. Because loci had been selected for recurrence in at least three discovery cases, for v2 we computed an exact truncated binomial $p$-value, $P(K \ge k \mid K \ge 3)$, that conditions on this selection step (\pasc). Each v2 locus was also tested in 70 cases that had not contributed to de novo discovery, against the same 429,947 controls. These were the Part IIb cases in the SV release; they were not used for SV calling but were included in the matched screen that ranked loci, so this test is independent of locus discovery but not of locus selection (Fig.~\ref{fig:cohorts}). To describe its power, we computed the smallest OR detectable with 80\% power in 70 cases by an exact one-sample binomial test, treating the control carrier frequency as known and ignoring covariates; this calculation used only the published carrier frequencies.
+\item \textbf{Segmental duplications.} To estimate copy number where reads map with zero mapping quality, we ran Parascopy \citep{Prodanov2022} in 547 cases and 2,735 matched controls ($N = 3{,}282$) at 18 loci with connective-tissue or immune relevance. We used the 1000 Genomes GRCh38 v1.7 models and a custom RCCX/\gene{TNXB} model fitted in 150 \emph{All of Us} controls, and tested aggregate copy number (agCN), paralog-specific copy number (psCN) and binary gain or loss.
+\end{enumerate}
+ 
+\subsection{Data governance}
+All analyses ran in the \emph{All of Us} Researcher Workbench. No participant identifiers or trained model weights were exported. Exported tables suppress nonzero counts below 20 and omit complementary cells from which suppressed counts could be recovered.
+ 
+\section{Results}
+ 
+\subsection{Part I: demographic confounding and SNV/indel features}
+Stage 0 models using age, sex and ancestry PCs separated cases from controls at natural prevalence (Table~\ref{tab:ml}; Fig.~\ref{fig:ml}A). Logistic regression reached a PR-AUC of 0.0073 (95\% CI 0.0061--0.0085), against a prevalence baseline of 0.0011, and a ROC-AUC of 0.867. The MLP, random forest and XGBoost models performed similarly (PR-AUC 0.0056--0.0066). Against 1:20 matched controls, where chance PR-AUC is 0.048, the same logistic regression model had a ROC-AUC of 0.503 and a PR-AUC of 0.053 (Fig.~\ref{fig:ml}B). Discrimination at natural prevalence therefore came from age, sex and ancestry differences between diagnosed cases and other participants, not from risk within matched strata. Ancestry accounted for only a small part of this difference: evaluated within European-ancestry participants, the Stage 0 logistic regression model still had a ROC-AUC of 0.840. Most of the drop under matching therefore reflects age, sex at birth (more than 90\% of cases were female) and variation in PCs within ancestry groups; we did not fit single-covariate models to separate these. These data cannot show whether those differences reflect biology or differences in access to diagnosis.
+ 
+\begin{table}[!t]
+\centering
+\caption{Outer five-fold cross-validation performance in Part I. Genetic features were added to Stage 0 except where marked ``alone''. Natural prevalence, $N = 485{,}104$; matched, $N = 11{,}655$. $\Delta$PR is the change in PR-AUC from the Stage 0 model of the same family.}
+\label{tab:ml}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lllcccc@{}}
+\toprule
+Stage & Grid & Model & PR-AUC (95\% CI) & ROC-AUC & $\Delta$PR & Matched ROC-AUC \\
+\midrule
+S0 demographics + PCs & coarse & LR & 0.0073 (0.0061--0.0085) & 0.867 & --- & 0.503 \\
+S0 demographics + PCs & coarse & MLP & 0.0066 (0.0053--0.0079) & 0.864 & --- & 0.494 \\
+S0 demographics + PCs & coarse & RF & 0.0058 (0.0052--0.0063) & 0.854 & --- & 0.474 \\
+S0 demographics + PCs & coarse & XGB & 0.0056 (0.0050--0.0063) & 0.841 & --- & 0.489 \\
+\midrule
+S1 common variants & coarse & LR & 0.0026 (0.0023--0.0028) & 0.694 & $-0.0047$ & 0.477 \\
+S1 common variants & compact & LR & 0.0071 (0.0051--0.0091) & 0.856 & $-0.0002$ & 0.510 \\
+S1 alone & coarse & XGB & 0.0018 (0.0014--0.0021) & 0.611 & $-0.0039$ & 0.516 \\
+\midrule
+S2 gene scores & coarse & MLP & 0.0050 (0.0035--0.0065) & 0.747 & $-0.0016$ & 0.510 \\
+S2 gene scores & compact & MLP & 0.0066 (0.0059--0.0072) & 0.859 & 0.0000 & 0.500 \\
+S2 alone & coarse & LR & 0.0018 (0.0016--0.0021) & 0.626 & $-0.0054$ & 0.503 \\
+\midrule
+S3 rare burden & coarse & LR & 0.0062 (0.0053--0.0072) & 0.862 & $-0.0010$ & 0.502 \\
+S3 rare burden & compact & MLP & 0.0074 (0.0046--0.0102) & 0.860 & $+0.0008$ & 0.494 \\
+S3 alone & coarse & XGB & 0.0013 (0.0012--0.0014) & 0.509 & $-0.0044$ & 0.506 \\
+\midrule
+S0, permuted labels & coarse & LR & 0.0011 (0.0007--0.0014) & 0.450 & --- & 0.491 \\
+\botrule
+\end{tabular}%
+}
+\end{table}
+ 
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_ml_benchmark_embeddings.png}
+\caption{Prediction models and embeddings in Part I. \textbf{A:} Outer five-fold PR-AUC (log scale, 95\% CI) in 485,104 \emph{All of Us} participants. Common-variant (Stage 1), gene-level coding (Stage 2) and rare-variant (Stage 3) features did not improve on the Stage 0 model of age, sex and ancestry PCs. Compact feature sets (10--100 features) varied less across folds than the larger coarse sets. \textbf{B:} ROC-AUC at natural prevalence and against 1:20 matched controls, with 15-nearest-neighbour and linear cross-validated ROC-AUC for covariate-residualized PCA embeddings (30 dimensions each; 60 combined) of rare SNVs, SVs and both combined.}
+\label{fig:ml}
+\end{figure*}
+ 
+No genetic feature set improved on Stage 0 by more than the width of its confidence interval. With the coarse grid, adding genetic features lowered PR-AUC for every model family (changes of $-0.0001$ to $-0.0047$). In Stage 1, variants were ranked on the combined inner training and validation data, which inflated the inner cross-validation PR-AUC to 0.596 for the MLP with Stage 0 covariates. The outer test folds, which played no part in ranking, gave 0.0026--0.0050. The compact grid reduced overfitting at every stage. The highest point estimate came from the compact Stage 3 MLP (PR-AUC 0.0074, 95\% CI 0.0046--0.0102, compared with 0.0066 for the Stage 0 MLP), but the intervals overlap and its matched ROC-AUC was 0.494. Genetic features used alone reached ROC-AUCs of 0.611 (Stage 1, XGBoost) and 0.626 (Stage 2, logistic regression); both fell to 0.50--0.52 within European-ancestry participants and against matched controls.
+ 
+Label permutation gave PR-AUCs of 0.0010--0.0012 and ROC-AUCs of 0.450--0.515. None of the 1,515 top-ranked features mapped to a monogenic connective-tissue gene. Rare-variant carrier frequency across the 44-gene Mendelian panel did not differ between cases and controls (OR 1.10, $p = 0.54$). The aneuploidy screen found no overlap with mosaic aneuploidy calls and no excess of germline sex-chromosome aneuploidy ($p = 1.0$). Embeddings of covariate-residualized rare coding variants, SVs, or both did not separate cases from controls (15-nearest-neighbour ROC-AUC 0.497, 0.545 and 0.497; silhouette width $-0.017$, 0.012 and $-0.001$; Fig.~\ref{fig:ml}B). In this cohort, the SNV and indel feature sets we tested added no detectable information beyond age, sex and ancestry.
+ 
+\subsection{Part IIa: pre-called SVs and CRAM replication}
+The scan of 40,675 biallelic SVs in 1,654 participants ($\lambda_{\mathrm{GC}} = 0.69$) gave one association below the Bonferroni threshold ($p < 1.23 \times 10^{-6}$), two at a false discovery rate (FDR) below 0.05 and 12 with $p < 10^{-4}$. No multiallelic CNV was associated ($\lambda_{\mathrm{GC}} = 1.02$; smallest $p = 0.0034$ at \gene{POTEI}, $q = 0.84$). When the 25 strongest biallelic SVs were examined in all 81,249 participants, 14 were set aside. Most showed strong departure from HWE in controls ($p$ from $10^{-4}$ to $10^{-71}$; for example \gene{ZNF469}, \gene{OR11H12} and \gene{NXPE4}), and two (\gene{ZFP42} and \gene{BMPER}) did not hold up outside the matched sample. Six loci, including the \gene{TPSAB1} duplication, were taken forward for replication (Table~\ref{tab:studyA}).
+ 
+\begin{table*}[!t]
+\centering
+\caption{Part IIa: quality review in 81,249 participants and replication in 480 new cases and 960 matched controls. Calibration AUC compares the CRAM-based genotyper with GATK-SV genotypes ($N = 254$). Counts below 20 are suppressed under \emph{All of Us} policy.}
+\label{tab:studyA}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lllrrrrrrrl@{}}
+\toprule
+Locus (GRCh38) & Type (size) & GATK-SV support & Control HWE $p$ & OR, 81k ($p$) & Calibration AUC & Cases, $n$ (\%) & Controls, $n$ (\%) & $\mathrm{OR}_{\mathrm{adj}}$ & $p_{\mathrm{adj}}$ & Interpretation \\
+\midrule
+\gene{TPSAB1}/\gene{TPSB2}/\gene{TPSD1} (16p13.3) & DUP (45.6\,kb) & depth, Manta & 0.156 & 8.78 ($3.3\times 10^{-5}$) & 0.973 & 25 (5.21) & 40 (4.17) & 1.25 & 0.390 & Frequency consistent with H$\alpha$T \\
+\gene{TRIM52} (5q35.3) & DUP (351\,bp) & HIGH\_SR\_BG flag & 0.012 & 8.21 ($1.9\times 10^{-11}$) & 0.981 & 35 (7.29) & 38 (3.96) & 1.90\textsuperscript{a} & 0.008\textsuperscript{a} & Attenuated in second control draw \\
+\gene{PLCB1} (20p12) & DUP (82\,bp) & Wham only & 0.568 & 12.00 ($1.8\times 10^{-7}$) & 1.000 & $<20$ & $<20$ & 2.39 & 0.153 & Call supported; underpowered \\
+\gene{NUDT12} (5q21) & DEL (26.5\,kb) & depth, Manta, Wham & 0.214 & 6.48 ($2.7\times 10^{-4}$) & 1.000 & $<20$ & $<20$ & 2.32 & 0.133 & Call supported; underpowered \\
+\gene{CACNA1H} (16p13.3) & DEL (98\,bp) & HIGH\_SR\_BG flag & 0.266 & 9.97 ($1.4\times 10^{-5}$) & 1.000 & $<20$ & $<20$ & 1.08 & 0.880 & Not replicated \\
+\gene{BRD1} (22q13) & DEL (5.8\,kb) & Manta & 0.321 & 7.37 ($2.3\times 10^{-5}$) & 0.973 & $<20$ & 26 (2.71) & 0.84 & 0.622 & Not replicated \\
+\botrule
+\end{tabular}%
+}
+\begin{tablenotes}
+\item[$^{\mathrm{a}}$]First control draw. In a second, independent draw of 960 controls, the \gene{TRIM52} OR was 1.38 ($p = 0.15$) under M0 and 1.47 ($p = 0.099$) under the 41-covariate M3 model (European ancestry: OR 1.24, $p = 0.40$).
+\end{tablenotes}
+\end{table*}
+ 
+The CRAM-based genotyper agreed closely with GATK-SV in the calibration set (ROC-AUC 0.973--1.000; Fig.~\ref{fig:cram480}A). In the 480 new cases and 960 matched controls (Fig.~\ref{fig:cram480}B), the associations at \gene{CACNA1H} (OR 1.08, $p = 0.88$) and \gene{BRD1} (OR 0.84, $p = 0.62$) did not replicate. The \gene{TPSAB1} duplication was present in 5.21\% of cases and 4.17\% of controls (OR 1.25, $p = 0.39$). GATK-SV had reported a control allele frequency of only 0.31\%, whereas the carrier frequency measured from read depth is close to the reported population frequency of H$\alpha$T, nearly 6\% \citep{Lyons2022}. The discovery OR of 8.78 was therefore probably inflated, by the winner's curse, by GATK-SV detecting only a subset of duplication alleles, or by both. Both the participants and the genotyping method changed between discovery and replication, so our data cannot separate these explanations, and read depth alone cannot confirm that the extra copies encode $\alpha$-tryptase. The \gene{PLCB1} (OR 2.39, $p = 0.15$) and \gene{NUDT12} (OR 2.32, $p = 0.13$) variants were rare in both groups, and the replication sample had little power for them. \gene{TRIM52} had an OR of 1.90 ($p = 0.008$) against the first control draw and an M3-adjusted OR of 1.47 ($p = 0.099$) against the second, with ORs above 1 at all three sequencing centers (1.18, 1.52 and 1.45).
+ 
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_studyA_cram_replication.png}
+\caption{Part IIa calibration and replication. \textbf{A:} ROC-AUC of the CRAM-based genotyper against GATK-SV genotypes in 254 participants. \textbf{B:} Discovery OR in 81,249 participants (75 cases) and replication OR in 480 new cases and 960 matched controls.}
+\label{fig:cram480}
+\end{figure}
+ 
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig3_tpsab1_clinical_validation.png}
+\caption{Phenotypes of SV carriers across 81,249 participants, irrespective of hEDS status. Carriers of the 45.6\,kb \gene{TPSAB1} duplication ($n = 500$) had more diagnoses of MCAS or anaphylaxis (OR 2.50, adjusted $p = 4.6 \times 10^{-3}$) and higher serum tryptase ($p = 9.6 \times 10^{-3}$) than noncarriers. \gene{TRIM52} duplication carriers ($n = 1{,}415$) showed neither association. Carriers of the \gene{PLCB1} duplication ($n = 330$; tryptase $p = 0.20$) and of a \gene{ZNF469} insertion that failed HWE quality control ($n = 9{,}614$) are shown for comparison. The $p = 9.6 \times 10^{-3}$ label on the gastrointestinal bars is for \gene{ZNF469} (OR 1.08), not \gene{TPSAB1}. Diagnosis codes for each domain are listed under the axis.}
+\label{fig:tpsab1}
+\end{figure}
+ 
+Across all 81,249 participants, and without regard to hEDS status, carriers of the 45.6\,kb \gene{TPSAB1}/\gene{TPSB2}/\gene{TPSD1} duplication ($n = 500$) had more diagnoses of MCAS or anaphylaxis (OR 2.50, adjusted $p = 4.6 \times 10^{-3}$) and higher maximum serum tryptase (Mann--Whitney $p = 9.6 \times 10^{-3}$) than noncarriers (Fig.~\ref{fig:tpsab1}). The duplication was not in linkage disequilibrium with the nearby \gene{CACNA1H} deletion ($r^2 < 0.0001$). Carriers of the \gene{TRIM52} duplication ($n = 1{,}415$) showed no association with any of the five phenotype domains or with tryptase ($p = 0.98$). These results show that the GATK-SV duplication call behaves as expected for H$\alpha$T. They do not show whether its effect differs between people with and without hEDS.
+ 
+Part IIa also exposed two limits of the pre-called release: 480 of the 555 cases (86\%) were absent from it, and its \gene{TPSAB1} calls captured only a fraction of duplication carriers. Part IIb was designed to address both.
+ 
+\subsection{Part IIb: case-first SV discovery}
+We first looked up Part IIa loci in the v1 matched data ($N = 3{,}216$, a later build of the matrix used for the v1 screen). The 26.5\,kb \gene{NUDT12} deletion was recovered (99.2\% reciprocal overlap; OR 2.12, $p = 0.040$; European ancestry $p = 0.025$). Two gaps in the v1 callers were also apparent: CNVpytor called only a 14\,kb core of the \gene{TPSAB1} duplication (OR 1.01), and duplications shorter than 1\,kb (\gene{TRIM52}, 351\,bp; \gene{PLCB1}, 82\,bp) were missed. These gaps led us to add Dysgu, VNTRs, adaptive thresholds and Parascopy in v2.
+ 
+\subsubsection{Version 1: Manta and CNVpytor}
+The v1 matched screen tested 35,959 SVs in 3,150 participants ($\lambda_{\mathrm{GC}} = 1.07$); one locus reached FDR $< 0.10$ and eight had $p < 10^{-4}$. The top 20 loci were then genotyped in 355,372 participants (398 cases, 354,974 controls). Four remained associated after M3 adjustment, among European-ancestry participants and at each sequencing center (center ORs given in the order Baylor, Broad, University of Washington): an intronic 58\,bp duplication or insertion in \gene{CTNND2} (chr5:10,984,536; $\ORm = 9.71$, $p = 8.0 \times 10^{-9}$; European ancestry $p = 2.9 \times 10^{-7}$; center ORs 8.80, 7.88, 13.62); an intergenic 75\,bp deletion at 2p16.3 ($\ORm = 3.19$, $p = 4.0 \times 10^{-6}$; 4.56, 2.38, 5.80); a 65\,bp deletion near \gene{SEC23A} (9.30\% of cases and 3.57\% of controls; $\ORm = 2.16$, $p = 8.8 \times 10^{-6}$; Fisher $p = 1.8 \times 10^{-7}$; 2.92, 2.99, 1.26); and an intronic 66\,bp deletion in \gene{CATSPERB} ($\ORm = 3.22$, $p = 2.0 \times 10^{-5}$; 4.02, 4.08, 2.50). A 6.1\,kb deletion on chrX (chrX:96,057,761) had unadjusted center ORs above 1.9 but an M3 OR of 0.74 after adjustment for sex, because read-depth baselines differ between XX and XY genomes. Version 2 therefore used sex-specific thresholds on chrX.
+ 
+\subsubsection{Version 2: Manta, CNVpytor, Dysgu and VNTRs}
+Adding Dysgu and VNTRs enlarged the consensus set to 87,416 loci and 97,349 features (42,164 deletions, 7,099 duplications, 36,940 insertions, 452 inversions, 6,550 breakends and 4,144 VNTRs; 3,763 on chrX). In the matched screen of 77,159 features, the strongest association was a 56\,bp deletion in \gene{HLA-F-AS1} ($\mathrm{OR}_{\mathrm{adj}} = 3.61$; shrunken estimate $\mathrm{BR}_{\mathrm{ss}} = 1.86$; $p = 7.9 \times 10^{-8}$; $q = 0.006$). The top 40 loci were genotyped in up to 430,470 genomes (523 cases, 429,947 controls) and tested in the 70 held-out cases (Table~\ref{tab:studyB}; Fig.~\ref{fig:studyB}). The results fell into three groups.
+ 
+\emph{Nominal support in held-out cases.} Six loci had held-out $p < 0.05$. A 440\,bp duplication called by Dysgu at chr18:51,708,266, 490\,kb from \gene{MEX3C}, had $\ORm = 3.44$ ($p = 3.6 \times 10^{-7}$; $\pasc = 2.7 \times 10^{-5}$), a held-out OR of 5.00 ($p = 0.0019$) and center ORs of 5.58, 2.06 and 3.81. A 71\,bp deletion 828\,bp from \gene{OR6B3} (chr2:240,043,672), which had also ranked seventh in v1, had $\ORm = 4.83$ ($p = 3.8 \times 10^{-6}$), a held-out OR of 9.31 ($p = 0.0021$) and center ORs of 6.78, 5.10 and 5.04. An intronic 136\,bp insertion in \gene{CEP89} (chr19:32,954,828) was common in both groups (42.6\% of cases and 26.8\% of controls; $\ORm = 1.42$, $p = 1.0 \times 10^{-4}$; $\pasc = 4.3 \times 10^{-15}$), with a held-out OR of 2.20 ($p = 0.0013$) and center ORs of 2.15, 2.07 and 1.57. The remaining three were an intronic 252\,bp deletion in \gene{STS} on chrX (chrX:7,602,555; $\ORm = 2.14$; held-out OR 2.85, $p = 0.030$), a 368\,bp insertion near \gene{HLA-DQA2} (held-out $p = 0.032$), and a 315\,bp insertion near \gene{LZTS1} that was less frequent in cases ($\ORm = 0.51$, $p = 3.8 \times 10^{-4}$; held-out OR 0.24, $p = 0.047$; center ORs 0.36, 0.34 and 0.29).
+ 
+Three points limit how far these results go. With 40 loci tested, the Bonferroni threshold for the held-out analysis is 0.00125, and no locus reached it (\gene{CEP89} came closest, at $p = 0.00126$). The held-out cases were compared with the same controls as in the full-cohort analysis, so the two estimates are not independent. For \gene{STS}, the pooled M3 OR of 2.14 contrasts with unadjusted center ORs of 0.90, 1.14 and 1.75, so sequencing center or sex-chromosome copy number may contribute to this signal.
+ 
+\emph{Strong full-cohort association without held-out significance.} An intronic 339\,bp insertion in \gene{SGCZ} ($\ORm = 4.96$, $p = 9.2 \times 10^{-7}$; held-out OR 3.76, $p = 0.20$), a 68\,bp insertion near \gene{ZNF391} ($\ORm = 4.44$, $p = 4.0 \times 10^{-6}$; held-out OR 3.46), a 74\,bp deletion at 2p16.3 ($\ORm = 2.65$, $p = 1.5 \times 10^{-5}$; held-out OR 2.44) and the 65\,bp deletion near \gene{SEC23A} ($\ORm = 1.65$, $p = 2.6 \times 10^{-3}$; held-out OR 1.60) had held-out ORs in the same direction as the full-cohort estimates. With 70 cases, the held-out test had little power for variants this rare. At a control carrier frequency of 0.3--0.4\% (\gene{OR6B3}, \gene{SGCZ}, \gene{ZNF391}), 70 cases give 80\% power at $p < 0.05$ only for ORs above about 12--14, and above 23--27 at the Bonferroni threshold. The corresponding ORs are about 5--6 (7--9) at 1--1.7\%, 3.3--3.5 (5.0) at 4\%, and 2.0--2.2 (2.7--3.1) at 15--27\%. The full-cohort ORs of 4.4--5.0 for the rarest loci are well below these limits, so held-out results for them are uninformative in either direction.
+ 
+\emph{No support in held-out cases.} A 56\,bp deletion in \gene{HLA-F-AS1} ($\ORm = 2.81$; held-out OR 0.64, $p = 0.66$), an intronic 292\,bp insertion in \gene{COL19A1} (held-out OR 0.01, $p = 0.72$) and a 64\,bp insertion in \gene{ATP8B1} (held-out OR 0.05, $p = 0.85$) were strongly associated in the full cohort but showed no excess in held-out cases. The \gene{ATP8B1} insertion also had a very small ascertainment-adjusted $p$-value ($\pasc = 1.7 \times 10^{-8}$), so the truncated binomial correction alone did not flag it. The v1 \gene{CTNND2} locus did not rank among the top 40 in v2 and therefore has no held-out test.
+ 
+\begin{table*}[!t]
+\centering
+\caption{Part IIb v2: full-cohort genotyping (523 cases, 429,947 controls) and held-out replication (70 cases). Selected loci from the 40 genotyped, ordered by full-cohort M3 $p$-value. Gene, nearest protein-coding gene and distance. \pasc, truncated binomial $p$-value conditioned on recurrence in at least three discovery cases. $\mathrm{OR}_{\mathrm{HO}}$ ($p_{\mathrm{HO}}$), M3 estimate in held-out cases. Center ORs are unadjusted (Baylor/Broad/University of Washington). Counts below 20 are suppressed.}
+\label{tab:studyB}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lllrrrrrrrl@{}}
+\toprule
+SV ID / gene (distance) & Locus (GRCh38) & Type (size) & Case / control (\%) & \ORm & $p_{\mathrm{M3}}$ & \pasc & $\mathrm{OR}_{\mathrm{HO}}$ ($p_{\mathrm{HO}}$) & European $p_{\mathrm{M3}}$ & Center ORs \\
+\midrule
+HEDS\_SV\_63118 / \gene{HLA-G} (38\,kb) & chr6:29,789,151 & DEL (56\,bp) & 5.55 / 2.99 & 2.81 & $8.72\times 10^{-8}$ & $1.32\times 10^{-3}$ & 0.64 (0.659) & $1.18\times 10^{-6}$ & 1.10 / 2.35 / 1.71 \\
+HEDS\_SV\_32833 / \gene{MEX3C} (490\,kb)\textsuperscript{b} & chr18:51,708,266 & DUP (440\,bp) & $<20$ / 1.09 & 3.44 & $3.57\times 10^{-7}$ & $2.66\times 10^{-5}$ & 5.00 (0.0019) & $1.01\times 10^{-6}$ & 5.58 / 2.06 / 3.81 \\
+HEDS\_SV\_75276 / \gene{SGCZ} (0\,kb) & chr8:14,540,977 & INS (339\,bp) & $<20$ / 0.35 & 4.96 & $9.22\times 10^{-7}$ & $8.25\times 10^{-5}$ & 3.76 (0.201) & $1.40\times 10^{-6}$ & 9.23 / 4.05 / 6.28 \\
+HEDS\_SV\_39749 / \gene{OR6B3} (0.8\,kb)\textsuperscript{b} & chr2:240,043,672 & DEL (71\,bp) & $<20$ / 0.31 & 4.83 & $3.81\times 10^{-6}$ & $2.33\times 10^{-4}$ & 9.31 (0.0021) & $6.75\times 10^{-7}$ & 6.78 / 5.10 / 5.04 \\
+HEDS\_SV\_65811 / \gene{ZNF391} (28\,kb) & chr6:27,346,116 & INS (68\,bp) & $<20$ / 0.37 & 4.44 & $4.02\times 10^{-6}$ & $9.96\times 10^{-5}$ & 3.46 (0.221) & $1.67\times 10^{-5}$ & 3.51 / 6.29 / 5.10 \\
+HEDS\_SV\_66421 / \gene{COL19A1} (0\,kb) & chr6:69,920,980 & INS (292\,bp) & $<20$ / 1.65 & 3.68 & $5.61\times 10^{-6}$ & 0.099 & 0.01 (0.724) & $9.13\times 10^{-4}$ & 2.25 / 1.23 / 0.58 \\
+HEDS\_SV\_38148 / 2p16.3 (555\,kb) & chr2:52,977,642 & DEL (74\,bp) & 4.02 / 1.50 & 2.65 & $1.53\times 10^{-5}$ & $6.28\times 10^{-5}$ & 2.44 (0.215) & $2.86\times 10^{-6}$ & 2.89 / 2.22 / 4.78 \\
+HEDS\_SV\_33442 / \gene{ATP8B1} (0\,kb) & chr18:57,672,981 & INS (64\,bp) & 4.59 / 1.14 & 2.63 & $4.91\times 10^{-5}$ & $1.67\times 10^{-8}$ & 0.05 (0.850) & $5.02\times 10^{-5}$ & 3.03 / 4.54 / 4.47 \\
+HEDS\_SV\_36385 / \gene{CEP89} (0\,kb)\textsuperscript{b} & chr19:32,954,828 & INS (136\,bp) & 42.64 / 26.80 & 1.42 & $1.03\times 10^{-4}$ & $4.32\times 10^{-15}$ & 2.20 (0.0013) & $1.90\times 10^{-4}$ & 2.15 / 2.07 / 1.57 \\
+VNTR\_3169 / \gene{SRCIN1} (0\,kb) & chr17:38,562,185 & VNTR (71\,bp) & 16.06 / 13.61 & 1.18 & $1.41\times 10^{-4}$ & ---\textsuperscript{c} & 1.23 (0.096) & $2.21\times 10^{-4}$ & 1.20 / 1.35 / 0.94 \\
+HEDS\_SV\_75339 / \gene{LZTS1} (321\,kb)\textsuperscript{b} & chr8:20,624,971 & INS (315\,bp) & 5.74 / 15.12 & 0.51 & $3.80\times 10^{-4}$ & 1.000 & 0.24 (0.047) & $2.73\times 10^{-4}$ & 0.36 / 0.34 / 0.29 \\
+HEDS\_SV\_80763 / \gene{STS} (0\,kb)\textsuperscript{b} & chrX:7,602,555 & DEL (252\,bp) & 4.59 / 4.02 & 2.14 & $4.37\times 10^{-4}$ & 0.284 & 2.85 (0.030) & $6.81\times 10^{-4}$ & 0.90 / 1.14 / 1.75 \\
+HEDS\_SV\_20343 / \gene{SEC23A} (43\,kb) & chr14:38,989,033 & DEL (65\,bp) & 7.46 / 3.65 & 1.65 & $2.64\times 10^{-3}$ & $2.86\times 10^{-5}$ & 1.60 (0.310) & $1.63\times 10^{-3}$ & 2.29 / 2.39 / 0.45 \\
+\botrule
+\end{tabular}%
+}
+\begin{tablenotes}
+\item[$^{\mathrm{b}}$]Held-out $p < 0.05$ (not corrected for the 40 loci tested; the Bonferroni threshold is 0.00125).
+\item[$^{\mathrm{c}}$]Not applicable; VNTRs were not selected by recurrence in cases.
+\end{tablenotes}
+\end{table*}
+ 
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig4_studyB_430k_verification.png}
+\caption{Part IIb v2 full-cohort genotyping and held-out replication. \textbf{A:} Full-cohort M3 OR (523 cases, 429,947 controls) against held-out M3 OR (70 cases). Held-out ORs for loci with no carrier cases are plotted at 0.10. Green diamonds mark loci with held-out $p < 0.05$, uncorrected for the 40 loci tested (near \gene{MEX3C}, \gene{OR6B3}, \gene{HLA-DQA2} and \gene{LZTS1}, and in \gene{CEP89} and \gene{STS}); the \gene{LZTS1} insertion and a breakend call at the same locus plot at the same point. Blue circles mark loci with full-cohort $p < 5 \times 10^{-4}$ and a held-out OR in the same direction. \gene{HLA-F-AS1}, \gene{COL19A1} and \gene{ATP8B1} showed no excess in held-out cases. The dotted line marks equal ORs. \textbf{B:} Unadjusted ORs within each sequencing center (Baylor College of Medicine, Broad Institute, University of Washington), with full-cohort M3 $p$-values.}
+\label{fig:studyB}
+\end{figure*}
+ 
+\subsection{Segmental duplications and VNTRs}
+In 547 cases and 2,735 matched controls, Parascopy copy-number estimates had at most 8\% missingness at every locus except for the paralog-specific estimates at RCCX/\gene{TNXB} (Fig.~\ref{fig:dark}A; Table~\ref{tab:dark}). No locus reached FDR $< 0.05$ (smallest $q = 0.092$). Four loci showed nominal differences in gain or loss ($p < 0.05$): copy-number gains at \gene{C4A} (18.1\% of cases and 13.9\% of controls; OR 1.37, $p = 0.012$; center ORs 1.18, 1.39 and 1.81) and RCCX/\gene{TNXB} (18.0\% and 13.9\%; OR 1.36, $p = 0.014$), fewer gains at \gene{FCGR2A} and \gene{FCGR3A} (OR 0.71--0.73, $p = 0.015$--0.021), and rare gains at \gene{CFH} (OR 3.20, $p = 0.043$). The \gene{TPSB2} locus, which covers the \gene{TPSAB1}/\gene{TPSB2} tryptase cluster, showed no difference (gain OR 0.93, $p = 0.73$; agCN OR 1.11, $p = 0.50$), in agreement with the Part IIa replication.
+ 
+No VNTR passed the Bonferroni threshold ($p < 1.21 \times 10^{-5}$) or a VNTR-specific FDR of 0.10 (Fig.~\ref{fig:dark}B). The strongest association was with a 41\,bp promoter VNTR in \gene{ZNF414} (adjusted $p = 3.0 \times 10^{-5}$; $q = 0.12$; European ancestry $p = 4.3 \times 10^{-6}$), which in 430,470 genomes had $\ORm = 1.14$ ($p = 3.2 \times 10^{-4}$; European ancestry $p = 6.3 \times 10^{-6}$). Coding VNTRs in \gene{SRCIN1} ($\ORm = 1.18$, $p = 1.4 \times 10^{-4}$), \gene{OR2T4} ($p = 1.0 \times 10^{-3}$), \gene{TARM1} ($p = 1.8 \times 10^{-3}$) and \gene{SAMD1} ($p = 5.6 \times 10^{-3}$) had small effects. Neither the segmental duplications nor the VNTRs we tested showed a strong association with hEDS.
+ 
+\begin{table}[!t]
+\centering
+\caption{Parascopy copy-number tests at selected segmental duplications (547 cases, 2,735 controls). Ref, reference copy number. Gain frequency, $\mathrm{OR}_{\mathrm{gain}}$ and $p_{\mathrm{gain}}$ are from binary gain tests; $\mathrm{OR}_{\mathrm{agCN}}$ and $p_{\mathrm{agCN}}$ from aggregate copy-number dosage. All FDR $q \ge 0.092$. Center ORs as in Table~\ref{tab:studyB}.}
+\label{tab:dark}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrl@{}}
+\toprule
+Locus & Ref & Gain, case / control (\%) & $\mathrm{OR}_{\mathrm{gain}}$ & $p_{\mathrm{gain}}$ & $\mathrm{OR}_{\mathrm{agCN}}$ & $p_{\mathrm{agCN}}$ & Center ORs \\
+\midrule
+\gene{C4A} & 4 & 18.10 / 13.93 & 1.372 & 0.0115 & 1.085 & 0.209 & 1.18 / 1.39 / 1.81 \\
+RCCX/\gene{TNXB} & 4 & 17.95 / 13.91 & 1.360 & 0.0143 & 1.078 & 0.248 & 1.18 / 1.38 / 1.81 \\
+\gene{FCGR2A} & 4 & 12.61 / 16.64 & 0.713 & 0.0154 & 0.861 & 0.088 & 0.75 / 0.71 / 0.71 \\
+\gene{FCGR3A} & 4 & 12.80 / 16.64 & 0.725 & 0.0206 & 0.867 & 0.103 & 0.75 / 0.73 / 0.71 \\
+\gene{CFH} & 4 & $<20$ / $<20$ & 3.195 & 0.0432 & 1.138 & 0.130 & 4.90 / 1.92 / 25.88 \\
+\gene{TPSB2} & 4 & 4.85 / 5.24 & 0.928 & 0.7340 & 1.106 & 0.502 & 1.22 / 0.72 / 1.17 \\
+\botrule
+\end{tabular}%
+}
+\end{table}
+ 
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig5_parascopy_vntr_darkgenome.png}
+\caption{Segmental duplications and VNTRs. \textbf{A:} Covariate-adjusted Parascopy ORs at polymorphic segmental duplications with connective-tissue or immune relevance (547 cases, 2,735 controls). \textbf{B:} The ten strongest associations in the 4,144-locus VNTR screen of the matched cohort, with the screen OR and, for loci genotyped in 430,470 genomes, the full-cohort M3 $p$-value. The dashed line marks the Bonferroni threshold.}
+\label{fig:dark}
+\end{figure*}
+ 
+\section{Discussion}
+ 
+\subsection{Genetic findings}
+Across common variants, gene-level coding scores, rare-variant burden in 18,307 genes, a 44-gene panel of Mendelian connective-tissue genes, aneuploidy screens and unsupervised embeddings, we found no genetic signal that separated hEDS cases from matched controls. This argues against a single collagen or extracellular-matrix gene, with high-penetrance coding variants, accounting for most EHR-ascertained hEDS. It does not exclude other genetic architectures. Different rare variants in different families, a causal gene confined to a small clinical subgroup, or common variants of small effect would all be difficult to detect with about 550 cases.
+ 
+The \gene{TPSAB1} duplication behaved as expected for H$\alpha$T: across the SV release, carriers had more mast-cell-related diagnoses and higher serum tryptase. Its frequency in hEDS cases, however, was close to that in controls (5.2\% and 4.2\%). H$\alpha$T may contribute to mast-cell symptoms in some people with hEDS, but our analyses did not test this directly. A direct test would compare the duplication's effect on mast-cell phenotypes between people with and without hEDS and would measure $\alpha$-tryptase copy number with a dedicated assay.
+ 
+Part IIb produced a short list of candidates for follow-up: the duplication 490\,kb from \gene{MEX3C}, the deletion near \gene{OR6B3}, the \gene{CEP89} insertion and, with the caveats noted above, the \gene{STS} deletion; and, in the opposite direction, the insertion near \gene{LZTS1}. Each had nominal support in held-out cases, but none survived correction for the 40 loci tested, the held-out and full-cohort analyses shared controls, and all are short variants (58--440\,bp) called from split reads or read depth. Weaker leads include the \gene{SGCZ} insertion, the deletion near \gene{SEC23A} (which encodes a COPII component required for procollagen export; \citealp{Boyadjiev2006}), the v1 \gene{CTNND2} locus, and the nominal copy-number differences at \gene{C4A}, RCCX/\gene{TNXB} and \gene{FCGR2A}/\gene{FCGR3A}. The gene labels give the nearest gene only, and none of these variants has been linked to the function of that gene. All of them need breakpoint confirmation by long-read sequencing and replication in an independent clinical cohort before any causal claim.
+ 
+Several earlier signals did not replicate: the Part IIa associations at \gene{CACNA1H} and \gene{BRD1}, the GATK-SV calls that failed HWE in controls (\gene{ZNF469}, \gene{OR11H12} and \gene{NXPE4}), and the Part IIb associations at \gene{HLA-F-AS1}, \gene{COL19A1} and \gene{ATP8B1}.
+ 
+\subsection{Methodological lessons}
+Five problems recurred in this work, and each would have produced false positives had it gone unchecked (Table~\ref{tab:playbook}).
+ 
+\emph{Demographic and ancestry confounding.} Without matching on age, sex and ancestry, models reached ROC-AUCs of about 0.87 (Stage 0) and 0.61--0.63 (genetic features alone). Against matched controls all of these fell to about 0.50. Within European-ancestry participants the genetic-only models also fell to about 0.50, but Stage 0 kept a ROC-AUC of 0.84, so most of the demographic signal came from age, sex and within-ancestry PC variation rather than from differences between ancestry groups. Reporting PR-AUC at natural prevalence alongside matched results makes this visible.
+ 
+\emph{Feature-selection leakage and dimensionality.} Ranking variants on data that included the inner validation folds raised the inner PR-AUC to about 0.60, while the outer test folds gave less than 0.01. Smaller genetic feature sets (10--100 features) reduced variance for linear and neural models. In our runs, tree ensembles were also less affected than MLPs when large genetic blocks were added to the demographic covariates.
+ 
+\emph{Incomplete SV releases, caller gaps and chrX ploidy.} The pre-called SV release omitted 86\% of cases and reported a much lower \gene{TPSAB1} duplication frequency than read depth. Without Dysgu, our pipeline missed duplications shorter than 1\,kb. Read-depth calling on chrX without separate thresholds for XX and XY genomes reversed the direction of one association.
+ 
+\emph{Ascertainment in case-only discovery.} Selecting loci by recurrence in cases inflates discovery effect sizes. In our data, held-out cases identified failures (\gene{HLA-F-AS1}, \gene{COL19A1}, \gene{ATP8B1}) that the truncated binomial correction alone did not.
+ 
+\emph{Limits of short reads and EHR phenotypes.} Short reads could not resolve paralog-specific copy number at RCCX/\gene{TNXB}, so \gene{TNXB}/\gene{TNXA} chimeric deletions \citep{Schalkwijk2001} were not tested. EHR codes for hEDS probably include some people who would meet criteria for HSD instead.
+ 
+\begin{table*}[!t]
+\centering
+\caption{Design problems observed in this study and recommendations for biobank studies of hEDS.}
+\label{tab:playbook}
+\scriptsize
+\setlength{\tabcolsep}{4.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}p{0.20\textwidth}p{0.34\textwidth}p{0.42\textwidth}@{}}
+\toprule
+Problem & Observation in this study & Recommendation \\
+\midrule
+Demographic and ancestry confounding & Stage 0 ROC-AUC fell from 0.867 to 0.503 against matched controls; genetic-only ROC-AUCs of 0.61--0.63 fell to about 0.50 in European-ancestry and matched analyses & Evaluate against age-, sex- and ancestry-matched controls and within single-ancestry groups; report PR-AUC at natural prevalence; exclude sex chromosomes from autosomal models \\
+Feature-selection leakage and dimensionality & Stage 1 inner PR-AUC of 0.60 against 0.0026 in outer folds; compact feature sets (10--100) reduced variance at every stage & Rank features on training data only and keep outer test folds untouched; limit genetic feature sets or aggregate them into 50--200 curated pathways \\
+Incomplete SV calls and caller gaps & Pre-called SV release covered 75 of 555 cases and under-called the \gene{TPSAB1} duplication; Manta and CNVpytor missed duplications $<1$\,kb & Call SVs in all cases with several callers (Manta, CNVpytor, Dysgu), genotype cases and controls identically, and use sex-specific thresholds on chrX \\
+Ascertainment in case-only discovery & \gene{HLA-F-AS1}, \gene{COL19A1} and \gene{ATP8B1} were associated in the full cohort ($p \le 4.9 \times 10^{-5}$) but not in 70 held-out cases (OR $\le 0.64$) & Withhold 10--15\% of cases from both calling and locus ranking; specify the replication threshold in advance; report ascertainment-adjusted $p$-values, batch-adjusted estimates and per-center results \\
+Phenotype heterogeneity and duplicated regions & \gene{TPSAB1} duplication associated with MCAS or anaphylaxis (OR 2.50) but not enriched in hEDS (OR 1.25); paralog-specific RCCX/\gene{TNXB} copy number unavailable from short reads & Stratify by mast-cell, tryptase and autonomic phenotypes; confirm short SVs by long-read sequencing; run gene-set analyses on the archived summary statistics; replicate in UK Biobank, BioVU and HEDGE \\
+\botrule
+\end{tabular}%
+}
+\end{table*}
+ 
+\subsection{Limitations}
+Cases were defined from EHR codes, and we could not confirm that they met the 2017 diagnostic criteria. Removing controls with chronic pain or hypermobility diagnoses in Part IIa may make variants associated with those features appear specific to hEDS. With about 550 cases, the study had limited power for rare variants of moderate effect, and the 70-case held-out set had less: at carrier frequencies below 1\% it could detect only ORs above about 6--14. Most cases were of European ancestry, so results may not transfer to other populations. All SV calls came from short reads, and no candidate has yet been confirmed by long-read sequencing or replicated in an external cohort.
+ 
+\subsection{Future work}
+Four directions follow from these results. First, stratifying hEDS cases by clinical features, such as mast-cell activation and elevated tryptase, autonomic dysfunction, gastrointestinal dysmotility or documented 2017 criteria, is likely to be more informative than adding features to unstratified models at this sample size. Second, rare variants and SVs can be aggregated into pathway-level features, for example matrisome, procollagen trafficking (\gene{SEC23A}), cell adhesion (\gene{CTNND2}) and complement or mast-cell genes (\gene{C4A}, \gene{TPSAB1}), and gene-set methods such as MAGMA can be applied to the archived genome-wide SV summary statistics without re-reading CRAMs. Third, the candidates with held-out support and the RCCX/\gene{TNXB} region should be examined by long-read sequencing. We would confirm the \gene{OR6B3} deletion first: it ranked highly in both pipeline versions, had the largest held-out OR (9.31), had similar ORs at all three sequencing centers (5.04--6.78) and remained significant in European-ancestry participants alone ($p = 6.8 \times 10^{-7}$). The \gene{CEP89} insertion comes next. Its held-out $p$-value came closest to the Bonferroni threshold, it is carried by about 43\% of cases, so confirmation needs few samples, and short reads do not resolve the inserted sequence. The duplication near \gene{MEX3C} ranks third, because it was called by Dysgu alone and its center ORs varied more (2.06--5.58). Fourth, the consensus SV map and genotyping workflow (\texttt{sv/run\_pipeline.py}) can be applied in UK Biobank, BioVU and the HEDGE study to provide independent replication.
+ 
+\section{Acknowledgments}
+We thank Dr. Michael Schatz and Nicole Brown for their guidance and feedback on this work. We gratefully acknowledge \emph{All of Us} participants for their contributions, without whom this research would not have been possible. We also thank the National Institutes of Health's \emph{All of Us} Research Program for making available the participant data examined in this study.
+ 
+\section{Funding}
+No external funding. Computing used each author's US\$300 \emph{All of Us} Researcher Workbench initial credits, pooled (US\$600 total).
+ 
+\section{Conflicts of interest}
+None declared.
+ 
+\section{Data availability}
+Individual-level data from the \emph{All of Us} Research Program Controlled Tier Dataset v9 are available to authorized researchers through the \emph{All of Us} Researcher Workbench (\url{https://workbench.researchallofus.org}). Pipeline code and aggregate summary tables and figures that comply with \emph{All of Us} dissemination policy are available at \url{https://github.com/HMKing2006/hEDSpace}.
+ 
+\bibliographystyle{oup-abbrvnat}
+\bibliography{references}
+ 
+\end{document}
